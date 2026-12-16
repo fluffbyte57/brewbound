@@ -1,0 +1,80 @@
+-- Shared.Remotes (owner: Lead). Single source of every network remote.
+-- Server: creates instances in ReplicatedStorage.Shared.RemoteInstances on first require.
+-- Client: waits for them. Usage: local Remotes = require(Shared.Remotes); Remotes.TableState:FireClient(...)
+-- Payloads are documented in Shared.CONTRACT. Adding a remote = Lead-only change.
+local RunService = game:GetService("RunService")
+
+local FOLDER_NAME = "RemoteInstances"
+local CLIENT_TIMEOUT = 30
+
+local DEFINITIONS = {
+	-- Server -> Client (RemoteEvent)
+	{ name = "TableState", class = "RemoteEvent" },
+	{ name = "FlasksRevealed", class = "RemoteEvent" },
+	{ name = "DrinkResult", class = "RemoteEvent" },
+	{ name = "ProfileSync", class = "RemoteEvent" },
+	{ name = "MatchEnded", class = "RemoteEvent" },
+	{ name = "HostQuip", class = "RemoteEvent" },
+	{ name = "Notify", class = "RemoteEvent" },
+	{ name = "SpectateReactionBroadcast", class = "UnreliableRemoteEvent" },
+	-- Client -> Server (RemoteEvent)
+	{ name = "ChooseFlask", class = "RemoteEvent" },
+	{ name = "UseSkip", class = "RemoteEvent" },
+	{ name = "UseSteadyHand", class = "RemoteEvent" },
+	{ name = "Cheer", class = "RemoteEvent" },
+	{ name = "RematchVote", class = "RemoteEvent" },
+	{ name = "LeaveTable", class = "RemoteEvent" },
+	{ name = "SpectateReaction", class = "UnreliableRemoteEvent" },
+	-- Client -> Server (RemoteFunction, returns result table)
+	{ name = "RequestRevive", class = "RemoteFunction" },
+	{ name = "BuyUpgrade", class = "RemoteFunction" },
+	{ name = "CreatePrivateTable", class = "RemoteFunction" },
+	{ name = "JoinByCode", class = "RemoteFunction" },
+	{ name = "JoinQueue", class = "RemoteFunction" },
+	{ name = "ClaimDaily", class = "RemoteFunction" },
+	{ name = "GetProfile", class = "RemoteFunction" },
+}
+
+local Remotes = {}
+Remotes.Definitions = DEFINITIONS
+
+local folder: Instance
+if RunService:IsServer() then
+	local shared = script.Parent
+	folder = shared:FindFirstChild(FOLDER_NAME)
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = FOLDER_NAME
+		folder.Parent = shared
+	end
+	for _, def in DEFINITIONS do
+		local inst = folder:FindFirstChild(def.name)
+		if inst and inst.ClassName ~= def.class then
+			inst:Destroy()
+			inst = nil
+		end
+		if not inst then
+			inst = Instance.new(def.class)
+			inst.Name = def.name
+			inst.Parent = folder
+		end
+		Remotes[def.name] = inst
+	end
+else
+	folder = script.Parent:WaitForChild(FOLDER_NAME, CLIENT_TIMEOUT)
+	if not folder then
+		warn("[Remotes] RemoteInstances folder not found; is Server.Main running?")
+	else
+		for _, def in DEFINITIONS do
+			local inst = folder:WaitForChild(def.name, CLIENT_TIMEOUT)
+			if not inst then
+				warn("[Remotes] missing remote " .. def.name)
+			end
+			Remotes[def.name] = inst
+		end
+	end
+end
+
+Remotes.Folder = folder
+
+return Remotes

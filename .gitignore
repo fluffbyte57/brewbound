@@ -1,0 +1,24 @@
+# Roblox place files (the place lives in Roblox cloud / Team Create)
+*.rbxl
+*.rbxlx
+*.rbxl.lock
+*.rbxlx.lock
+*.rbxm
+*.rbxmx
+
+# Rojo / tooling
+sourcemap.json
+/Packages/
+/ServerPackages/
+/DevPackages/
+
+# Secrets and local settings
+.env
+*.env
+.claude/settings.local.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
