@@ -27,15 +27,15 @@ Every ID below is `0` in `ReplicatedStorage.Shared.Config`. While an ID is 0, th
 | Throne_Gilded (3746886098) | Gilded Throne | 150 | A gold-trimmed seat at every table. |
 | NewtColour_Azure (3746886170) | Azure Newt | 50 | Recolour Fizz the newt a bright sky blue. |
 
-## Badges (`Config.Badges.<Key>`)
+## Badges (`Config.Badges.<Key>`): DONE 2026-12-16 (awarded by Server.BadgeAwards)
 
 Badges are free to create (the first few each day), and each needs a 512×512 icon.
 
 | Key | Suggested name | Description |
 |---|---|---|
-| FirstKO | First Knockout | Tip over at the table for the first time. FASCINATING! |
-| IronBelly | Iron Belly | Finish a match without being knocked out. |
-| Daredevil | Daredevil | Drink 5 Double flasks in one match. |
+| FirstKO (1173315905676360) | First Knockout | Tip over at the table for the first time. FASCINATING! |
+| IronBelly (1298870494484750) | Iron Belly | Finish a match without being knocked out. |
+| Daredevil (2014347832575318) | Daredevil | Drink 5 Double flasks in one match. |
 
 ## Place IDs (`Config.PlaceIds.<Key>`)
 

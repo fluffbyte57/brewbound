@@ -522,6 +522,7 @@ local function awardAndRecord(tbl, standings)
 	end
 	local Currency = lazy("CurrencyService")
 	local Data = lazy("DataService")
+	local Badges = lazy("BadgeAwards")
 	local matchPlayers = {}
 	for _, q in participants(tbl) do
 		if q.player and not q.isBot and not q.left then table.insert(matchPlayers, q.player) end
@@ -553,6 +554,9 @@ local function awardAndRecord(tbl, standings)
 					doubles = p.doublesDrunk or 0, koCount = p.koCount or 0,
 				})
 				if not ok then warn("[RoundStateMachine] RecordMatchStats failed: " .. tostring(err)) end
+			end
+			if Badges and type(Badges.OnMatchFinished) == "function" then
+				pcall(Badges.OnMatchFinished, p, s)
 			end
 		end
 	end

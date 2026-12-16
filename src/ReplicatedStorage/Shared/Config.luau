@@ -298,9 +298,9 @@ Config.Products = {
 }
 
 Config.Badges = {
-	FirstKO = 0, -- PLACEHOLDER: replace with Creator Hub ID
-	IronBelly = 0, -- PLACEHOLDER: replace with Creator Hub ID
-	Daredevil = 0, -- PLACEHOLDER: replace with Creator Hub ID
+	FirstKO = 1173315905676360,
+	IronBelly = 1298870494484750,
+	Daredevil = 2014347832575318,
 	DAREDEVIL_DOUBLES = 5,
 }
 
