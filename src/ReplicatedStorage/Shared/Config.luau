@@ -276,25 +276,25 @@ Config.RemoteGuard = {
 }
 
 ------------------------------------------------------------------------
--- Monetization. All deterministic. IDs are placeholders until created on Creator Hub.
+-- Monetization. All deterministic. Pass and product IDs created on Creator Hub (2026-12-16).
 ------------------------------------------------------------------------
 Config.Passes = {
-	BigBellyVial = { id = 0, price = 199, capBonus = 20, casualOnly = true }, -- PLACEHOLDER: replace with Creator Hub ID
-	GlimmerX2 = { id = 0, price = 249, glimmerMult = 2 }, -- PLACEHOLDER: replace with Creator Hub ID
-	VipLab = { id = 0, price = 299 }, -- PLACEHOLDER: replace with Creator Hub ID
-	HostVoicePack = { id = 0, price = 99 }, -- PLACEHOLDER: replace with Creator Hub ID
+	BigBellyVial = { id = 2123815442, price = 199, capBonus = 20, casualOnly = true },
+	GlimmerX2 = { id = 2127302348, price = 249, glimmerMult = 2 },
+	VipLab = { id = 2124183181, price = 299 },
+	HostVoicePack = { id = 2123563547, price = 99 },
 }
 
 Config.Products = {
-	Revive = { id = 0, price = 25, revives = 1 }, -- PLACEHOLDER: replace with Creator Hub ID
-	Revive5 = { id = 0, price = 99, revives = 5 }, -- PLACEHOLDER: replace with Creator Hub ID
-	Glimmer500 = { id = 0, price = 49, glimmer = 500 }, -- PLACEHOLDER: replace with Creator Hub ID
-	Glimmer1500 = { id = 0, price = 129, glimmer = 1500 }, -- PLACEHOLDER: replace with Creator Hub ID
-	Glimmer5000 = { id = 0, price = 349, glimmer = 5000 }, -- PLACEHOLDER: replace with Creator Hub ID
-	FlaskSkin_Emerald = { id = 0, price = 35, cosmetic = "FlaskSkin_Emerald" }, -- PLACEHOLDER: replace with Creator Hub ID
-	KoAnim_Frog = { id = 0, price = 75, cosmetic = "KoAnim_Frog" }, -- PLACEHOLDER: replace with Creator Hub ID
-	Throne_Gilded = { id = 0, price = 150, cosmetic = "Throne_Gilded" }, -- PLACEHOLDER: replace with Creator Hub ID
-	NewtColour_Azure = { id = 0, price = 50, cosmetic = "NewtColour_Azure" }, -- PLACEHOLDER: replace with Creator Hub ID
+	Revive = { id = 3746885353, price = 25, revives = 1 },
+	Revive5 = { id = 3746885508, price = 99, revives = 5 },
+	Glimmer500 = { id = 3746885619, price = 49, glimmer = 500 },
+	Glimmer1500 = { id = 3746885709, price = 129, glimmer = 1500 },
+	Glimmer5000 = { id = 3746885814, price = 349, glimmer = 5000 },
+	FlaskSkin_Emerald = { id = 3746885894, price = 35, cosmetic = "FlaskSkin_Emerald" },
+	KoAnim_Frog = { id = 3746886000, price = 75, cosmetic = "KoAnim_Frog" },
+	Throne_Gilded = { id = 3746886098, price = 150, cosmetic = "Throne_Gilded" },
+	NewtColour_Azure = { id = 3746886170, price = 50, cosmetic = "NewtColour_Azure" },
 }
 
 Config.Badges = {
