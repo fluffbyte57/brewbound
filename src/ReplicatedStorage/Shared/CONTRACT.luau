@@ -110,7 +110,7 @@
         {peekMysteries, seeNextSpecialSlot, seeOpponentGauge, pickTimerBonus}}
   Daily{DAY_SECONDS, MISS_STEP_BACK 1, REWARDS[1..7] {kind, amount|id, extra?}}
   Ranked{GAUGE_CAP 120, RESISTANCE 1.40, STEADY_USES 0, ALLOW_REVIVES false,
-        ALLOW_UPGRADES false, ALLOW_PASSES false, MIN_LEVEL 5, ELO_START 1000, ELO_K 24}
+        ALLOW_UPGRADES false, ALLOW_PASSES false, MIN_LEVEL 5 (player XP level), ELO_START 1000, ELO_K 24}
   Queue{MODES, PRIVATE_CODE_LENGTH 5, PRIVATE_CODE_ALPHABET, LOBBY_TABLES 6,
         TABLES_PER_MATCH_SERVER 4}
   VipLab{ROUND_OPTIONS {6,10,15}, SPECIALS_TOGGLE}
@@ -306,6 +306,40 @@
      tag in the versus strip (TableUIController) and on the results card (KnockoutUIController).
    Client: ShopController tabs Passes (Lab Pass card first) / Items (ad card + Starter Pack first) / Hands /
      Upgrades, plus a once-per-session dismissible Starter Pack card (ShopGui.Root.StarterOffer).
+ Rosie queue / Bots / Levels (Agent S; supersedes the Solo-bar routing above where it conflicts):
+   Modes: Config.Queue.MODES = Casual, Ranked, Solo, Private, Bots. JoinQueue("Bots") = a free lobby round table
+     reserved (locked) for one player, mode "Bots", Casual rules (revives/upgrades/passes ok), 1 human + 3
+     apprentice bots, starts at once, Glimmer x Config.Glimmer.SOLO_MULT. JoinQueue("Solo") = RosieQueue Join.
+   Rosie's bars: Workspace.RosieBars.Bar<n> (Solo-bar contract, attribute TableId "RosieBar<n>", RosieBar=true),
+     registered by TableService (tbl.rosieBar, tbl.layout "Bar", mode "Solo"); Rosie spawned at HostMark at server
+     start. Seat1 Disabled unless the called player sits. Clients find the model by TableId attribute (any
+     Workspace folder). Server.RosieQueueService: ONE server-wide FIFO queue (max Config.RosieQueue.MAX_QUEUE).
+     A free bar pops the first eligible entry (left = dropped; seated elsewhere / dead = skipped but keeps its
+     place), fires RosieQueueCall(barTableId, seatsAt = server time + CALL_SECONDS 5) and then seats them.
+     One match per turn: while the queue is non-empty nobody stays for a rematch (bar attribute NoRematch = true);
+     empty queue = normal rematch vote. Leaving the server / RosieQueue("Leave") removes you. No valid bar ->
+     falls back to private SoloBars (Result data.fallback = {tableId, seatIndex}).
+   Remotes: RosieQueue(action "Join"|"Leave"|"Get") -> Result{data = QueueState (+ queued, position on Join)};
+     RosieQueueState(QueueState) to every player on each change (debounced 0.2 s, personalised);
+     RosieQueueCall(barTableId, seatsAt); LevelUp(newLevel, glimmerReward).
+   QueueState = {entries = {{userId, displayName, level, boosted, front}} (position = index), playing =
+     {{barId, userId, displayName, level, round, maxRounds}} (round 0 = taking the seat), bars, yourPosition,
+     secondsPerSpot (avg Rosie match / bars), estimatedTurnSeconds = secondsPerSpot x (yourPosition, or
+     #entries+1 when not queued)}. Player attribute QueuePos (0 = not queued). Fake test entries have userId < 0.
+   Paid skips: Config.Products.QueueBoost {id 3747558037, price 25, spots 3} (up 3 places, never above a
+     front-buyer) and QueueFront {id 3747558085, price 75} (behind earlier front-buyers only, by purchase time).
+     Granted ONLY in MonetizationService.ProcessReceipt as profile.queueTokens{boost, front} (same transaction as
+     the receipt id), then RosieQueueService spends a token only when it helps (queued and it moves you);
+     otherwise it stays stored and is applied automatically on the next Join. Notify toast on success/saved.
+   Levels: profile.xp (total). Config.Levels{MAX 100, XP_MATCH 20, XP_PER_POINT 0.25, XP_WIN 30 (1st of 2+),
+     XP_NO_KO 10, XP_FOR(level) = 100 + (level-1)*40, LEVEL_UP_GLIMMER 25}; Config.LevelFromXP(xp) -> (level,
+     into, need); Config.PlayerLevel(x) (number | Player | profile | view). Server.LevelService awards XP to
+     humans at GameOver (all modes, not aborted matches), grants LEVEL_UP_GLIMMER x level per level reached and
+     fires LevelUp. MatchStanding gains xpEarned, level, leveledUp. Player attributes Level, XP (into level),
+     XPNext (needed). ProfileView.level = {level, xp, into, need}; ProfileView.queueTokens.
+     Ranked gate: Config.IsRankedUnlocked(x) = Config.PlayerLevel(x) >= Config.Ranked.MIN_LEVEL (5) (no longer
+     upgrade levels; Config.LevelFromUpgrades kept for other uses). TableService.RankedAllowed uses profile.xp.
+   Dev hooks (Studio): BrewDevHook Invoke("RQ", ...), Invoke("XP", ...) (see Server.DevHooks header).
 =====================================================================================
 ]]
 return {}

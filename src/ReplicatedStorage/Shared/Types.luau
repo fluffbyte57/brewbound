@@ -4,7 +4,7 @@
 
 export type RoundState = "Waiting" | "Intro" | "Reveal" | "Picking" | "DrinkReveal" | "Settle" | "GameOver"
 export type FlaskKind = "Normal" | "Antidote" | "Mystery" | "Double" | "Mirror"
-export type TableMode = "Casual" | "Ranked" | "Solo" | "Private"
+export type TableMode = "Casual" | "Ranked" | "Solo" | "Private" | "Bots"
 export type FailEffect = "Blur" | "PickTimerMinus1" | "FlipLabels"
 export type BotPersonality = "Cautious" | "Greedy" | "Balanced"
 export type UpgradeTrack = "cap" | "resist" | "insight" | "steady"
@@ -45,6 +45,9 @@ export type MatchStanding = {
 	place: number,
 	knockedOut: boolean,
 	glimmerEarned: number,
+	xpEarned: number?, -- humans only (LevelService)
+	level: number?, -- player level after this match
+	leveledUp: boolean?,
 }
 
 export type UpgradeLevels = { cap: number, resist: number, insight: number, steady: number }
@@ -60,6 +63,8 @@ export type Profile = {
 	ranked: { elo: number },
 	stats: { [string]: number },
 	processedReceipts: { string }, -- last 50 PurchaseIds
+	xp: number, -- total XP (Config.LevelFromXP)
+	queueTokens: { boost: number, front: number }, -- paid Rosie-queue skips not used yet
 	lock: { jobId: string, ts: number }?,
 }
 
@@ -74,6 +79,19 @@ export type ProfileView = {
 	ranked: { elo: number },
 	stats: { [string]: number },
 	passes: { [string]: boolean },
+	level: { level: number, xp: number, into: number, need: number }?,
+	queueTokens: { boost: number, front: number }?,
+}
+
+export type QueueEntry = { userId: number, displayName: string, level: number, boosted: boolean, front: boolean }
+export type QueuePlaying = { barId: string, userId: number, displayName: string, level: number, round: number, maxRounds: number }
+export type QueueState = {
+	entries: { QueueEntry }, -- in order; position = index
+	playing: { QueuePlaying },
+	bars: number,
+	estimatedTurnSeconds: number, -- for the RECIPIENT: avg match x (their position, or #entries+1 if not queued) / bars
+	secondsPerSpot: number,
+	yourPosition: number, -- recipient's position (0 = not queued)
 }
 
 export type Result = { ok: boolean, err: string?, data: any? }

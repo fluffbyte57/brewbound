@@ -351,10 +351,13 @@ local function buyUpgrade(track: string, name: string)
 end
 
 local function renderUpgrades()
-	local level = Config.LevelFromUpgrades(view)
+	-- Ranked gate = player XP level (attribute "Level", set by the server's level system).
+	local pl = game:GetService("Players").LocalPlayer
+	local level = tonumber(pl:GetAttribute("Level"))
+		or (type(view) == "table" and type(view.level) == "table" and tonumber(view.level.level)) or 1
 	local need = Config.Ranked.MIN_LEVEL
-	addNote(level >= need and ("Level %d · Ranked unlocked. Upgrades count at Casual, Solo and Private tables."):format(level)
-		or ("Level %d · Ranked unlocks at Level %d. Every upgrade = +1 level."):format(level, need), 1)
+	addNote(level >= need and ("Player Lv %d · Ranked unlocked. Upgrades count at Casual, Bots, Solo and Private tables."):format(level)
+		or ("Player Lv %d · Ranked unlocks at Lv %d. Play matches to earn XP."):format(level, need), 1)
 	for i, u in UPGRADES do
 		local lvl = levelOf(u.track)
 		local maxed = lvl >= Config.Upgrades.MAX_LEVEL

@@ -27,7 +27,17 @@
 --   Config.Solo.OPPONENT_NAME / OPPONENT_PERSONALITY, p.isHostBot = true, no apprentice body).
 --   Leaving a bar (LeaveTable, post-match "no rematch") teleports the character to the lobby SpawnLocation.
 --   A player who respawns mid-match at a bar is put back on the stool.
--- Start rules: Solo starts at once. Otherwise: full (6 humans) = now; 2+ humans = 15 s
+-- ROSIE'S LOBBY BARS (Agent S): every valid model in Workspace.RosieBars (attribute TableId "RosieBar<n>") is
+--   registered as a bar table with tbl.rosieBar = true (Rosie spawned at HostMark at server start, idle between
+--   matches). They are entered ONLY through Server.RosieQueueService (SeatPlayer with bypassLock); joinSolo
+--   (the private SoloBars fallback) never picks them. Seat1 stays Disabled while nobody is seated (no walk-up
+--   sitting); it is enabled just for the seated player. Leaving puts the player a few studs behind the stool
+--   (or at the model's optional "ExitMark" part). TableService.GetRosieBars() -> {tbl}.
+--   TableService.SetRematchBlocker(fn(tbl) -> boolean): when it returns true after a match, nobody stays
+--   (RosieQueueService: one match per turn while the queue is non-empty).
+-- BOTS (Agent S): JoinQueue(player, "Bots") reserves a free lobby round table (locked, mode "Bots", Casual
+--   rules, Glimmer x SOLO_MULT), seats the player and starts at once with 3 apprentice bots.
+-- Start rules: Solo / Bots start at once. Otherwise: full (6 humans) = now; 2+ humans = 15 s
 --   (Config.Table.MATCH_START_DELAY) after the 2nd sits; a lone human starts with bots after
 --   SOLO_FALLBACK_DELAY. Empty seats are filled with bots up to FILL_TO participants.
 local HttpService = game:GetService("HttpService")
@@ -47,7 +57,8 @@ local TableService = {}
 
 local FILL_TO = 4 -- participants after bot fill (1 human + 3 bots in Solo)
 local SOLO_FALLBACK_DELAY = 20
-local VALID_MODES = { Casual = true, Ranked = true, Solo = true, Private = true }
+local VALID_MODES = { Casual = true, Ranked = true, Solo = true, Private = true, Bots = true }
+local rematchBlocker: ((any) -> boolean)? = nil
 
 local tables: { [string]: any } = {}
 local order: { string } = {}
@@ -179,6 +190,9 @@ local function sitCharacter(tbl, p)
 	local seat = seatPart(tbl, p.seatIndex)
 	local hum = p.player and characterHumanoid(p.player)
 	if seat and seat:IsA("Seat") and hum and hum.Health > 0 then
+		if tbl.rosieBar and seat.Disabled then
+			seat.Disabled = false -- lobby bar stool: only enabled for the queued player being seated
+		end
 		if seat.Occupant ~= hum then
 			local root = hum.RootPart
 			if root then
@@ -210,7 +224,7 @@ end
 
 -- Solo bar exit: put the character back at the lobby spawn (bars are far from the lobby).
 local lobbyRng = Random.new()
-local function returnToLobby(player: Player)
+local function returnToLobby(player: Player, fromTbl: any?)
 	task.delay(0.25, function()
 		if player.Parent ~= Players then return end
 		local tid = player:GetAttribute("TableId")
@@ -233,6 +247,20 @@ local function returnToLobby(player: Player)
 		local target = spawnLoc
 			and (spawnLoc.CFrame + Vector3.new(lobbyRng:NextNumber(-3, 3), spawnLoc.Size.Y / 2 + 3, lobbyRng:NextNumber(-3, 3)))
 			or CFrame.new(0, 5, 30)
+		if fromTbl and fromTbl.rosieBar and fromTbl.model then
+			-- Lobby bar: step off the stool, away from the counter (or onto the model's ExitMark).
+			local exit = fromTbl.model:FindFirstChild("ExitMark")
+			local seat = fromTbl.model:FindFirstChild("Seat1")
+			if exit and exit:IsA("BasePart") then
+				target = exit.CFrame + Vector3.new(0, 3, 0)
+			elseif seat and seat:IsA("BasePart") then
+				local back = -seat.CFrame.LookVector
+				back = Vector3.new(back.X, 0, back.Z)
+				back = back.Magnitude > 0.01 and back.Unit or Vector3.new(0, 0, 1)
+				local pos = seat.Position + back * 6 + Vector3.new(0, 3, 0)
+				target = CFrame.lookAt(pos, pos + back)
+			end
+		end
 		pcall(function()
 			player:RequestStreamAroundAsync(target.Position, 3)
 		end)
@@ -337,11 +365,16 @@ function TableService.LeaveTable(player: Player)
 		local hum = characterHumanoid(player)
 		p.unseating = true
 		if seat and hum and seat.Occupant == hum then ejectHumanoid(seat, hum) end
-		if tbl.isBar and player.Parent then returnToLobby(player) end
+		if tbl.isBar and player.Parent then returnToLobby(player, tbl) end
 		updateSeatAttrs(tbl, p.seatIndex)
 		if not tbl.running then
 			if #humans(tbl) == 0 then
 				tbl.countdownToken += 1
+				if tbl.rosieBar and seat and seat:IsA("Seat") then
+					task.delay(0.5, function()
+						if #humans(tbl) == 0 then seat.Disabled = true end
+					end)
+				end
 				tbl.locked = tbl.isBar
 				tbl.mode = tbl.defaultMode
 				tbl.rules = { rounds = Config.Round.ROUNDS_PER_MATCH, specials = Config.Specials.ENABLED_DEFAULT }
@@ -422,7 +455,14 @@ local function startMatch(tbl)
 		end
 		-- Post-match: drop bots and anyone who left; non-stayers go back to the lobby.
 		local stay = {}
-		for _, p in res.stayers or {} do stay[p] = true end
+		local blocked = false
+		if rematchBlocker then
+			local okB, b = pcall(rematchBlocker, tbl)
+			blocked = okB and b == true
+		end
+		if not blocked then
+			for _, p in res.stayers or {} do stay[p] = true end
+		end
 		tbl.running = false
 		removeBots(tbl)
 		for i = 1, Config.Table.MAX_PLAYERS do
@@ -445,6 +485,10 @@ local function startMatch(tbl)
 		else
 			tbl.locked = tbl.isBar
 			tbl.mode = tbl.defaultMode
+			if tbl.rosieBar then
+				local s1 = seatPart(tbl, 1)
+				if s1 and s1:IsA("Seat") and not s1.Occupant then s1.Disabled = true end
+			end
 			broadcastWaiting(tbl, 0)
 		end
 	end)
@@ -454,7 +498,7 @@ scheduleStart = function(tbl)
 	if tbl.running then return end
 	local hs = #humans(tbl)
 	if hs == 0 then return end
-	if tbl.mode == "Solo" or hs >= Config.Table.MAX_PLAYERS then
+	if tbl.mode == "Solo" or tbl.mode == "Bots" or hs >= Config.Table.MAX_PLAYERS then
 		startMatch(tbl)
 		return
 	end
@@ -479,17 +523,22 @@ end
 ------------------------------------------------------------------------
 -- Queue
 ------------------------------------------------------------------------
--- Ranked gate: level = Config.LevelFromUpgrades (sum of upgrade levels), shared with the client.
+-- Ranked gate: PLAYER level (XP, Config.LevelFromXP) >= Config.Ranked.MIN_LEVEL, shared with the client
+-- through Config.IsRankedUnlocked.
 function TableService.RankedAllowed(player: Player): boolean
-	local us = script.Parent:FindFirstChild("UpgradeService")
-	local ok, mod = pcall(require, us)
-	if ok and mod and type(mod.GetLevels) == "function" then
-		local ok2, lv = pcall(mod.GetLevels, player)
-		if ok2 and type(lv) == "table" then
-			return Config.IsRankedUnlocked(lv)
+	local ds = script.Parent:FindFirstChild("DataService")
+	local ok, mod = pcall(require, ds)
+	if ok and mod and type(mod.GetProfile) == "function" then
+		local profile = mod.GetProfile(player)
+		if profile then
+			return Config.IsRankedUnlocked({ xp = tonumber(profile.xp) or 0 })
 		end
 	end
 	return false
+end
+
+function TableService.SetRematchBlocker(fn)
+	rematchBlocker = fn
 end
 
 local function soloFolder(): Folder
@@ -547,7 +596,7 @@ end
 local function joinSolo(player: Player)
 	local now = os.clock()
 	local function freeBar(tbl)
-		return tbl.isBar and tbl.state == "Waiting" and not tbl.running and #humans(tbl) == 0
+		return tbl.isBar and not tbl.rosieBar and tbl.state == "Waiting" and not tbl.running and #humans(tbl) == 0
 			and not (tbl.reservedBy and tbl.reservedBy ~= player and now < (tbl.reservedUntil or 0))
 	end
 	local pick
@@ -588,7 +637,30 @@ function TableService.JoinQueue(player: Player, mode)
 		return result(false, "InMatch")
 	end
 	if mode == "Solo" then
-		return joinSolo(player)
+		return joinSolo(player) -- private bar (fallback when Workspace.RosieBars has no valid bar)
+	end
+	if mode == "Bots" then
+		-- One human + 3 apprentice bots at a free lobby round table, reserved (locked) for this player.
+		local pick
+		for _, id in order do
+			local tbl = tables[id]
+			if not tbl.isBar and tbl.state == "Waiting" and not tbl.running and not tbl.locked and #humans(tbl) == 0 then
+				pick = tbl
+				break
+			end
+		end
+		if not pick then return result(false, "TablesBusy") end
+		pick.mode = "Bots"
+		pick.locked = true
+		pick.rules = { rounds = Config.Round.ROUNDS_PER_MATCH, specials = Config.Specials.ENABLED_DEFAULT }
+		if pick.model then pick.model:SetAttribute("Mode", "Bots") end
+		local res = TableService.SeatPlayer(player, pick.id, nil, { bypassLock = true })
+		if not res.ok and #humans(pick) == 0 and not pick.running then
+			pick.locked = false
+			pick.mode = pick.defaultMode
+			if pick.model then pick.model:SetAttribute("Mode", pick.mode) end
+		end
+		return res
 	end
 	if mode == "Ranked" and not TableService.RankedAllowed(player) then
 		return result(false, "RankedLocked")
@@ -670,6 +742,44 @@ function TableService.GetSoloBars()
 	end
 	return list
 end
+function TableService.GetRosieBars()
+	local list = {}
+	for _, id in order do
+		if tables[id].rosieBar then table.insert(list, tables[id]) end
+	end
+	return list
+end
+
+-- Registers one Workspace.RosieBars child (must follow the Solo bar contract). Returns tbl or nil.
+local ROSIE_REQUIRED = { "Seat1", "Seat2", "HostMark", "FlaskSpawns", "CamPoints" }
+function TableService.RegisterRosieBar(m: Instance)
+	if not m:IsA("Model") then return nil end
+	local id = m:GetAttribute("TableId")
+	if type(id) ~= "string" or id == "" then
+		id = "Rosie" .. m.Name
+	end
+	if tables[id] then return tables[id] end
+	for _, n in ROSIE_REQUIRED do
+		if not m:FindFirstChild(n) then
+			warn(("[TableService] RosieBars.%s is missing %s; not used"):format(m.Name, n))
+			return nil
+		end
+	end
+	local s1 = m:FindFirstChild("Seat1")
+	if not (s1 and s1:IsA("Seat")) then return nil end
+	m:SetAttribute("TableId", id)
+	m:SetAttribute("Layout", "Bar")
+	m:SetAttribute("Mode", "Solo")
+	m:SetAttribute("RosieBar", true)
+	local ok, err = pcall(NpcHost.SpawnBarHost, m)
+	if not ok then warn("[TableService] SpawnBarHost (RosieBars) failed: " .. tostring(err)) end
+	local tbl = TableService.RegisterTable(m)
+	tbl.rosieBar = true
+	s1.Disabled = true
+	broadcastWaiting(tbl, 0)
+	return tbl
+end
+
 function TableService.GetAllTables()
 	local list = {}
 	for _, id in order do table.insert(list, tables[id]) end
@@ -852,6 +962,31 @@ function TableService.Start()
 	end)
 	for _, tbl in TableService.GetTables() do
 		broadcastWaiting(tbl, 0)
+	end
+	-- Rosie's lobby bars (Agent W builds Workspace.RosieBars; late additions are picked up too).
+	local function hookRosieFolder(folder: Instance)
+		for _, m in folder:GetChildren() do
+			local okR, err = pcall(TableService.RegisterRosieBar, m)
+			if not okR then warn("[TableService] RegisterRosieBar: " .. tostring(err)) end
+		end
+		folder.ChildAdded:Connect(function(m)
+			task.wait(1) -- let the model finish replicating its children
+			local okR, err = pcall(TableService.RegisterRosieBar, m)
+			if not okR then warn("[TableService] RegisterRosieBar: " .. tostring(err)) end
+		end)
+	end
+	local rosie = workspace:FindFirstChild("RosieBars")
+	if rosie then
+		hookRosieFolder(rosie)
+	else
+		local conn
+		conn = workspace.ChildAdded:Connect(function(c)
+			if c.Name == "RosieBars" then
+				conn:Disconnect()
+				task.wait(1)
+				hookRosieFolder(c)
+			end
+		end)
 	end
 end
 

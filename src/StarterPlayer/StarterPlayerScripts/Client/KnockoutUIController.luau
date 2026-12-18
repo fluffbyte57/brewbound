@@ -226,7 +226,7 @@ local function build()
 		Name = "Card",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(440, 300),
+		Size = UDim2.fromOffset(440, 336),
 		BackgroundTransparency = 0.08,
 		Parent = rg,
 	})
@@ -279,6 +279,30 @@ local function build()
 	R.points = stat(0.29, "YOUR POINTS")
 	R.glimmer = stat(0.71, "GLIMMER")
 	R.glimmer.TextColor3 = C.PinkSoft
+	-- XP row: "+48 XP  ·  Lv 7" (or LEVEL UP!) and a thin bar
+	R.xp = U.Label({
+		Name = "XP",
+		Position = UDim2.new(0, 30, 0, 192),
+		Size = UDim2.new(1, -60, 0, 22),
+		TextSize = 17,
+		RichText = true,
+		Text = "",
+		Parent = card,
+	})
+	local xpTrack = U.New("Frame", {
+		Name = "XPTrack",
+		Position = UDim2.new(0, 30, 0, 220),
+		Size = UDim2.new(1, -60, 0, 6),
+		BackgroundColor3 = C.White,
+		BackgroundTransparency = 0.85,
+		Parent = card,
+	}, { U.Corner(UDim.new(1, 0)) })
+	R.xpFill = U.New("Frame", {
+		Size = UDim2.fromScale(0, 1),
+		BackgroundColor3 = C.Pink,
+		Parent = xpTrack,
+	}, { U.Corner(UDim.new(1, 0)) })
+	R.xpTrack = xpTrack
 	R.yes = pillButton({
 		Name = "Rematch",
 		AnchorPoint = Vector2.new(0, 1),
@@ -453,6 +477,63 @@ local function clearKO()
 end
 
 --------------------------------------------------------------------------- results
+-- XP: server sets player attributes Level, XP (into level), XPNext (needed for next level).
+local xpAtStart: number? = nil
+local levelAtStart: number? = nil
+local function xpFor(level: number): number
+	local L = (Config :: any).Levels
+	if type(L) == "table" and type(L.XP_FOR) == "function" then
+		local ok, v = pcall(L.XP_FOR, level)
+		if ok and tonumber(v) then return tonumber(v) :: number end
+	end
+	return 100 + (level - 1) * 40
+end
+local function totalXp(): (number?, number?)
+	local lv, into = tonumber(player:GetAttribute("Level")), tonumber(player:GetAttribute("XP"))
+	if not lv or not into then return nil, nil end
+	local sum = 0
+	for i = 1, math.floor(lv) - 1 do sum += xpFor(i) end
+	return sum + into, lv
+end
+local function snapshotXp()
+	xpAtStart, levelAtStart = totalXp()
+end
+
+local function showXpRow(token: number, mine: any)
+	R.xp.Text = ""
+	R.xpTrack.Visible = false
+	-- MatchStanding.xpEarned / level / leveledUp (server level system) win; else diff the attributes
+	local earned = type(mine) == "table" and tonumber(mine.xpEarned) or nil
+	if earned == nil and xpAtStart == nil then return end
+	-- XP is granted at GameOver; give the attributes a moment to replicate
+	local t0 = os.clock()
+	local now, lv = totalXp()
+	while (now == nil or (earned == nil and now <= (xpAtStart :: number))) and os.clock() - t0 < 2.5 do
+		task.wait(0.2)
+		now, lv = totalXp()
+	end
+	if token ~= voteToken then return end
+	if type(mine) == "table" and tonumber(mine.level) then
+		lv = tonumber(mine.level)
+	end
+	if not lv then return end
+	local gained = earned and math.floor(earned + 0.5) or math.max(0, math.floor((now or 0) - (xpAtStart or 0) + 0.5))
+	local leveled = (type(mine) == "table" and mine.leveledUp == true) or (levelAtStart ~= nil and lv > levelAtStart)
+	local into = tonumber(player:GetAttribute("XP")) or 0
+	local need = math.max(tonumber(player:GetAttribute("XPNext")) or xpFor(lv), 1)
+	local pinkHex = string.format("#%02X%02X%02X", C.Pink.R * 255, C.Pink.G * 255, C.Pink.B * 255)
+	if leveled then
+		R.xp.Text = string.format('<font color="%s">LEVEL UP!</font>  Lv %d  ·  +%d XP', pinkHex, lv, gained)
+		U.Sfx("Chime", 1.3)
+	else
+		R.xp.Text = string.format('<font color="%s">+%d XP</font>  ·  Lv %d', pinkHex, gained, lv)
+	end
+	R.xpTrack.Visible = true
+	R.xpFill.Size = UDim2.fromScale(0, 1)
+	U.Tween(R.xpFill, 0.8, { Size = UDim2.fromScale(math.clamp(into / need, 0, 1), 1) })
+	snapshotXp() -- a rematch counts from here
+end
+
 local function hideResults()
 	voteToken += 1
 	if ready then rg.Enabled = false end
@@ -507,6 +588,27 @@ local function showResults(tableId: string, standings: any)
 	U.Sfx("Chime", 0.8)
 	voteToken += 1
 	local token = voteToken
+	task.spawn(showXpRow, token, mine)
+	-- Rosie's bar with people waiting: one match per turn, no rematch (bar attribute NoRematch)
+	local noRematch = false
+	local bars = workspace:FindFirstChild("RosieBars")
+	if bars then
+		for _, b in bars:GetChildren() do
+			if b:GetAttribute("TableId") == S.tableId and b:GetAttribute("NoRematch") == true then
+				noRematch = true
+			end
+		end
+	end
+	if noRematch then
+		setBtn(R.yes, false)
+		R.yes.Text = "Next in line!"
+		R.yes.TextSize = 18
+		task.delay(Config.Round.REMATCH_VOTE_TIME + 3, function()
+			if token == voteToken then hideResults() end
+		end)
+		return
+	end
+	R.yes.TextSize = 22
 	task.spawn(function()
 		local t = Config.Round.REMATCH_VOTE_TIME
 		while t > 0 and token == voteToken do
@@ -602,6 +704,12 @@ function KnockoutUIController.Start()
 			hideResults()
 		end)
 
+		-- XP snapshot when sitting down (results card shows the difference)
+		player:GetAttributeChangedSignal("TableId"):Connect(function()
+			local tid = player:GetAttribute("TableId")
+			if type(tid) == "string" and tid ~= "" then snapshotXp() end
+		end)
+		if S.tableId ~= "" then snapshotXp() end
 		player:GetAttributeChangedSignal("KnockedOut"):Connect(function()
 			if player:GetAttribute("KnockedOut") == true then
 				showKO()

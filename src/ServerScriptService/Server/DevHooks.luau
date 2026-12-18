@@ -16,6 +16,14 @@
 --        to a temporary fake ProductId for the call)
 --   Invoke("MonRestore", userId, snapshot) -> boolean   writes the snapshot fields back + SaveNow
 --   Invoke("MonAd", userId) -> Result                   MonetizationService.RequestRewardedAd checks
+--   (MonSnapshot / MonRestore also cover xp and queueTokens.)
+--   Rosie queue (Agent S):
+--   Invoke("RQ", "Snapshot") -> {queue, calls, avg, durations}
+--   Invoke("RQ", "Fake", userId(<0), name, level?) -> position   fake entry (always "busy", never called)
+--   Invoke("RQ", "FakeSkip", userId, "boost"|"front")             apply a skip to a fake entry
+--   Invoke("RQ", "ClearFakes")
+--   Invoke("RQ", "Join"|"Leave"|"State", userId) -> Result / QueueState
+--   Invoke("XP", userId, standing{points, place, knockedOut}, participants) -> {gain, level, leveledUp}
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 local ServerStorage = game:GetService("ServerStorage")
@@ -90,6 +98,7 @@ function DevHooks.Start()
 				return DataService.DeepCopy({ glimmer = p.glimmer, revives = p.revives, cosmetics = p.cosmetics,
 					equipped = p.equipped, adRewards = p.adRewards, starterPack = p.starterPack, labPass = p.labPass,
 					processedReceipts = p.processedReceipts, extras = Mon.GetViewExtras(plr, p),
+					xp = p.xp, queueTokens = p.queueTokens,
 					attr = plr:GetAttribute("EquippedHandSkin") })
 			elseif cmd == "MonAd" then
 				return Mon.RequestRewardedAd(plr)
@@ -97,7 +106,7 @@ function DevHooks.Start()
 				local snap = b
 				if type(snap) ~= "table" then return false end
 				local ok = DataService.Update(plr, function(p)
-					for _, k in { "glimmer", "revives", "cosmetics", "equipped", "adRewards", "starterPack", "labPass", "processedReceipts" } do
+					for _, k in { "glimmer", "revives", "cosmetics", "equipped", "adRewards", "starterPack", "labPass", "processedReceipts", "xp", "queueTokens" } do
 						if snap[k] ~= nil then p[k] = DataService.DeepCopy(snap[k]) end
 					end
 				end)
@@ -128,6 +137,24 @@ function DevHooks.Start()
 			})
 			if mapped then Mon._mapProductForTest(pid, nil) end
 			return tostring(decision)
+		elseif cmd == "RQ" then
+			local RQ = require(script.Parent:WaitForChild("RosieQueueService"))
+			if a == "Snapshot" then return RQ._snapshot() end
+			if a == "Fake" then return RQ._injectFake(b, c, nil) end
+			if a == "FakeSkip" then return RQ._fakeSkip(b, c) end
+			if a == "ClearFakes" then RQ._clearFakes() return true end
+			local plr = Players:GetPlayerByUserId(b)
+			if not plr then return nil end
+			if a == "Join" then return RQ.Join(plr) end
+			if a == "Leave" then return RQ.Leave(plr) end
+			if a == "State" then return RQ.GetState(plr) end
+			return nil
+		elseif cmd == "XP" then
+			local LS = require(script.Parent:WaitForChild("LevelService"))
+			local plr = Players:GetPlayerByUserId(a)
+			if not plr then return nil end
+			local gain, level, up = LS.AwardMatch(plr, b, c)
+			return { gain = gain, level = level, leveledUp = up }
 		elseif cmd == "State" then
 			local tbl = TableService.GetTable(a)
 			if not tbl then return nil end

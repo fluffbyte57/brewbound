@@ -230,7 +230,7 @@ function RoundStateMachine.BuildStandings(tbl)
 		local glimmer = 0
 		if not p.isBot then
 			glimmer = G.JOIN_MATCH + math.floor(row.final / G.POINTS_PER_GLIMMER) + (G.PLACE_BONUS[place] or 0)
-			if tbl.mode == "Solo" then
+			if tbl.mode == "Solo" or tbl.mode == "Bots" then
 				glimmer = math.floor(glimmer * G.SOLO_MULT)
 			end
 		end
@@ -598,6 +598,7 @@ local function awardAndRecord(tbl, standings)
 	local Currency = lazy("CurrencyService")
 	local Data = lazy("DataService")
 	local Badges = lazy("BadgeAwards")
+	local Levels = lazy("LevelService")
 	local matchPlayers = {}
 	for _, q in participants(tbl) do
 		if q.player and not q.isBot and not q.left then table.insert(matchPlayers, q.player) end
@@ -621,6 +622,11 @@ local function awardAndRecord(tbl, standings)
 				end
 			elseif Currency and type(Currency.Add) == "function" and s.glimmerEarned > 0 then
 				pcall(Currency.Add, player, s.glimmerEarned, "MatchReward")
+			end
+			-- Agent S: XP / level (writes s.xpEarned, s.level, s.leveledUp into the standing).
+			if Levels and type(Levels.AwardMatch) == "function" then
+				local ok, err = pcall(Levels.AwardMatch, player, s, #standings)
+				if not ok then warn("[RoundStateMachine] LevelService.AwardMatch failed: " .. tostring(err)) end
 			end
 			if Data and type(Data.RecordMatchStats) == "function" then
 				local ok, err = pcall(Data.RecordMatchStats, player, {

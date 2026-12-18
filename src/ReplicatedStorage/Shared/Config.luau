@@ -209,12 +209,72 @@ Config.Ranked = {
 -- Queues / lobby
 ------------------------------------------------------------------------
 Config.Queue = {
-	MODES = { "Casual", "Ranked", "Solo", "Private" },
+	-- "Solo" = Rosie's Bar queue (RosieQueueService); "Bots" = you + 3 apprentice bots at a lobby round table.
+	MODES = { "Casual", "Ranked", "Solo", "Private", "Bots" },
 	PRIVATE_CODE_LENGTH = 5,
 	PRIVATE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789",
 	LOBBY_TABLES = 6,
 	TABLES_PER_MATCH_SERVER = 4,
 }
+
+-- Rosie's Bar in the lobby (Workspace.RosieBars.Bar1..BarN, TableId "RosieBar<n>"): one server-wide,
+-- first-come-first-served queue (Server.RosieQueueService). Paid skips: Products.QueueBoost / QueueFront.
+Config.RosieQueue = {
+	BARS = 2, -- bars Agent W builds (the server uses every valid Workspace.RosieBars child)
+	MAX_QUEUE = 50,
+	CALL_SECONDS = 5, -- heads-up (RosieQueueCall) before the player is seated
+	BROADCAST_DEBOUNCE = 0.2,
+	DEFAULT_MATCH_SECONDS = 150, -- turn estimate until real Rosie matches have been timed
+	BOOST_SPOTS = 3,
+}
+
+------------------------------------------------------------------------
+-- Player level (XP). Ranked unlocks at Config.Ranked.MIN_LEVEL of THIS level.
+------------------------------------------------------------------------
+Config.Levels = {
+	MAX = 100,
+	XP_MATCH = 20, -- every finished match
+	XP_PER_POINT = 0.25, -- final points x 0.25 (floored)
+	XP_WIN = 30, -- 1st place in a match with 2+ participants
+	XP_NO_KO = 10, -- finished without being knocked out
+	XP_FOR = function(level: number): number -- XP needed to go from `level` to `level + 1`
+		return 100 + (level - 1) * 40
+	end,
+	LEVEL_UP_GLIMMER = 25, -- reward on reaching level n = 25 * n Glimmer
+}
+
+-- Total XP -> (level, xpIntoLevel, xpForNext). Level starts at 1. At MAX, into = need.
+function Config.LevelFromXP(xp: number?): (number, number, number)
+	local L = Config.Levels
+	local rest = math.max(0, math.floor(tonumber(xp) or 0))
+	local level = 1
+	while level < L.MAX do
+		local need = L.XP_FOR(level)
+		if rest < need then
+			return level, rest, need
+		end
+		rest -= need
+		level += 1
+	end
+	local need = L.XP_FOR(L.MAX)
+	return L.MAX, need, need
+end
+
+-- Player level from a number, a Player (attribute "Level"), a profile ({xp}) or a ProfileView
+-- ({level = {level, xp, into, need}}). Unknown -> 1.
+function Config.PlayerLevel(x: any): number
+	if type(x) == "number" then return math.floor(x) end
+	if typeof(x) == "Instance" then
+		local v = x:GetAttribute("Level")
+		return type(v) == "number" and v or 1
+	end
+	if type(x) == "table" then
+		if type(x.level) == "table" and type(x.level.level) == "number" then return x.level.level end
+		if type(x.level) == "number" then return x.level end
+		if type(x.xp) == "number" then return (Config.LevelFromXP(x.xp)) end
+	end
+	return 1
+end
 
 Config.VipLab = {
 	ROUND_OPTIONS = { 6, 10, 15 },
@@ -321,6 +381,11 @@ Config.Products = {
 	HandSkin_CandyStripe = { id = 3747547549, price = 49, cosmetic = "HandSkin_CandyStripe" },
 	HandSkin_Starlight = { id = 3747547617, price = 75, cosmetic = "HandSkin_Starlight" },
 	HandSkin_Gilded = { id = 3747547665, price = 150, cosmetic = "HandSkin_Gilded" },
+	-- Rosie's Bar queue skips (Agent S). Granted ONLY in MonetizationService.ProcessReceipt as a stored
+	-- token (profile.queueTokens); RosieQueueService spends it right away if you are queued, else on your
+	-- next join. Front-buyers are ordered by purchase time and never passed by a later Boost.
+	QueueBoost = { id = 3747558037, price = 25, spots = 3, queueToken = "boost" },
+	QueueFront = { id = 3747558085, price = 75, queueToken = "front" },
 }
 
 -- Rewarded video ads (AdService). Reward = the existing Revive developer product; the grant happens in
@@ -406,8 +471,10 @@ function Config.LevelFromUpgrades(levels: any): number
 	return total
 end
 
-function Config.IsRankedUnlocked(levels: any): boolean
-	return Config.LevelFromUpgrades(levels) >= Config.Ranked.MIN_LEVEL
+-- Ranked gate = PLAYER (XP) level >= Config.Ranked.MIN_LEVEL. Accepts what Config.PlayerLevel accepts
+-- (number, Player, profile {xp}, ProfileView {level = {...}}). LevelFromUpgrades is no longer used here.
+function Config.IsRankedUnlocked(x: any): boolean
+	return Config.PlayerLevel(x) >= Config.Ranked.MIN_LEVEL
 end
 
 local detected = false

@@ -59,3 +59,9 @@ Badges are free to create (the first few each day), and each needs a 512×512 ic
   3. Complete the content rating questionnaire (no romance, strong language, free-form UGC or private hangouts).
   4. Reach 2,000 monthly unique visitors.
   5. Then Creator Hub > Monetization > Ads > Settings: turn on Rewarded Video serving. Optionally create a placement and put its ID in `Config.Ads.REVIVE_PLACEMENT_ID`.
+
+## Rosie's Bar queue, Bots mode, Levels (DONE 2026-12-18)
+
+- Queue products: Queue Boost (3747558037, 25, move up 3 places) and Queue Jump to Front (3747558085, 75). Managed Pricing on.
+- Two lobby bars (`Workspace.RosieBars.Bar1/Bar2`). More bars = shorter waits: raise `Config.RosieQueue.BARS` and add a matching bar model.
+- Player level from XP (`Config.Levels`); Ranked now unlocks at player level 5.

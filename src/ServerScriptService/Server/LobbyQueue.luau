@@ -3,7 +3,9 @@
 --
 -- Remotes bound here (via RemoteGuard.ConnectFunction):
 --   JoinQueue(mode)            SINGLE owner (TableService does not bind it); Party grouping + extra
---                              tables, delegates to TableService.JoinQueue / SeatPlayer
+--                              tables, delegates to TableService.JoinQueue / SeatPlayer.
+--                              "Solo" -> RosieQueueService.Join (Rosie's Bar queue; data = QueueState).
+--                              "Bots" -> TableService.JoinQueue (1 human + 3 bots, starts at once).
 --   CreatePrivateTable(opts)   -> {code, tableId}; custom rules only with the VipLab pass
 --   JoinByCode(code)           -> {tableId}
 -- SINGLE_PLACE = true : routes into Workspace.Tables via TableService (JoinQueue / SeatPlayer /
@@ -170,7 +172,7 @@ local function partyMembers(player: Player): { Player }
 end
 
 local function rankedAllowed(player: Player): boolean
-	-- Shared rule: Config.LevelFromUpgrades (sum of upgrade levels) >= Config.Ranked.MIN_LEVEL.
+	-- Shared rule: player (XP) level >= Config.Ranked.MIN_LEVEL (TableService.RankedAllowed).
 	if TableService and type(TableService.RankedAllowed) == "function" then
 		return TableService.RankedAllowed(player)
 	end
@@ -387,7 +389,7 @@ local function handleJoinQueue(player: Player, mode: any)
 		if inPending(player) then
 			return result(true, nil, { queued = true })
 		end
-		local members = mode == "Solo" and { player } or partyMembers(player)
+		local members = (mode == "Solo" or mode == "Bots") and { player } or partyMembers(player)
 		if mode == "Ranked" then
 			for _, m in members do
 				if not rankedAllowed(m) then
@@ -399,10 +401,18 @@ local function handleJoinQueue(player: Player, mode: any)
 		table.insert(pending[mode], { players = members, since = os.clock() })
 		return result(true, nil, { queued = true })
 	end
+	if mode == "Solo" then
+		-- Rosie's Bar: one server-wide queue (Server.RosieQueueService; it falls back to a private SoloBar
+		-- when Workspace.RosieBars has no valid bar). Queueing is allowed while playing elsewhere.
+		local rq = tryRequire("RosieQueueService")
+		if rq and type(rq.Join) == "function" then
+			return rq.Join(player)
+		end
+	end
 	if inRunningMatch(player) then
 		return result(false, "InMatch")
 	end
-	local members = mode == "Solo" and { player } or partyMembers(player)
+	local members = (mode == "Solo" or mode == "Bots") and { player } or partyMembers(player)
 	if #members > 1 then
 		if mode == "Ranked" then
 			for _, m in members do
@@ -413,7 +423,8 @@ local function handleJoinQueue(player: Player, mode: any)
 		end
 		return seatGroup(members, mode)
 	end
-	-- Solo: TableService routes to a private Solo bar (never a lobby table, never an extra table).
+	-- Solo fallback: TableService routes to a private Solo bar (never a lobby table, never an extra table).
+	-- Bots: TableService reserves a free lobby round table (extra table created below if all are busy).
 	local res = TableService.JoinQueue(player, mode)
 	if mode ~= "Solo" and not res.ok and res.err == "TablesBusy" and createExtraTable() then
 		res = TableService.JoinQueue(player, mode)

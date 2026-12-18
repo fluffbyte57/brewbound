@@ -137,14 +137,17 @@ local function opponents()
 end
 
 local function seatName(seat): string
-	if (seat.isBot or (seat.userId or 0) < 0) and (S.mode == "Solo" or #S.seats <= 2) then
+	if (seat.isBot or (seat.userId or 0) < 0) and (S.mode == "Solo" or S.layout == "Bar") then
 		return Theme.HOST_NAME
 	end
 	return tostring(seat.displayName or U.DisplayNameFor(seat.userId or 0, S.seats))
 end
 
 local function isVersus(): boolean
-	return #opponents() <= 1
+	-- Rosie's bar is always a 1v1. At a round table only an actual single opponent gets the versus
+	-- strip; sitting alone while waiting must not show a phantom "Rosie".
+	if S.mode == "Solo" or S.layout == "Bar" then return true end
+	return #opponents() == 1
 end
 
 local function hex(c: Color3): string
@@ -602,6 +605,11 @@ local function refreshMine(force: boolean?)
 	-- Lab Pass subscribers get a small pink LAB tag (attribute set by MonetizationService)
 	local you = player:GetAttribute("LabPass") == true
 		and ('You  <font color="' .. hex(C.Pink) .. '" size="12">LAB</font>') or "You"
+	-- player XP level (attribute "Level" from the server level system)
+	local lvl = tonumber(player:GetAttribute("Level"))
+	if lvl then
+		you ..= '  <font color="' .. hex(C.PinkSoft) .. '" size="12">Lv ' .. math.floor(lvl) .. '</font>'
+	end
 	ui.me.name.RichText = true
 	ui.meMulti.name.RichText = true
 	ui.me.name.Text = you

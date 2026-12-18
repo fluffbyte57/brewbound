@@ -121,7 +121,7 @@ function CurrencyService.ComputeMatchReward(info): number
 		base += G.PLACE_BONUS[info.place]
 	end
 	local mult = 1
-	if info.mode == "Solo" then mult *= G.SOLO_MULT end
+	if info.mode == "Solo" or info.mode == "Bots" then mult *= G.SOLO_MULT end
 	if info.glimmerX2 then mult *= G.GLIMMER_X2_PASS_MULT end
 	if info.partyFriend then mult *= (1 + G.PARTY_FRIEND_BONUS) end
 	return math.floor(base * mult + 1e-6)

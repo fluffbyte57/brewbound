@@ -1,11 +1,14 @@
 -- LobbyUIController (Agent L). Minimal lobby in the pink/black Theme:
---   * one big PLAY button (bottom centre) -> Play sheet: Solo vs Rosie (featured), Quick Play,
---     Ranked (lock + "Lv 5" until unlocked), Private Table (sub-sheet, VIP rules), Join with code.
---   * Glimmer pill (top right; tap = Shop > Items).
+--   * one big PLAY button (bottom centre) -> Play sheet: Rosie's Bar (featured; queue length / your place,
+--     Join / Leave queue via QueueUIController), Play vs Bots (instant), Quick Play, Ranked (lock + "Lv 5" until the
+--     player XP level reaches Config.Ranked.MIN_LEVEL), Private Table (sub-sheet, VIP rules), Join with code.
+--   * Glimmer pill (top right; tap = Shop > Items) with the level badge ("Lv 7" + thin XP bar) to its left.
+--     Level = player attributes Level / XP (into level) / XPNext (needed), set by the server level system.
 --   * icon rail (right edge): Shop, Awards (AchievementsController), Daily (pink dot when claimable), Settings.
 --   * the whole lobby hides while seated at a table and comes back when TableId clears.
 -- PUBLIC API
---   LobbyUIController.LevelFromProfile(view) -> number   (= Config.LevelFromUpgrades)
+--   LobbyUIController.LevelFromProfile(view) -> number   (= Config.LevelFromUpgrades; upgrade total, NOT the XP level)
+--   LobbyUIController.PlayerLevel() -> number            player XP level (attribute Level / ProfileView.level)
 --   LobbyUIController.GetProfile() -> ProfileView?       last ProfileSync / GetProfile
 --   LobbyUIController.ProfileChanged                     RBXScriptSignal (view)
 --   LobbyUIController.ShowSheet(name) / CloseSheets()    LobbyGui.Root.<name> ("PlaySheet", "DailySheet", ...)
@@ -46,11 +49,13 @@ local privOpts = { rounds = Config.Round.ROUNDS_PER_MATCH, specials = true }
 local openSheet: GuiObject? = nil
 local hudHidden: { [GuiObject]: boolean } = {}
 
-local SOLO_SUB = "One-on-one at the bar"
+-- forward declarations (defined below, used by refreshLobby / connectButtons)
+local refreshLevelBadge, refreshRosieCard, joinQueue
+local soloTagColor: Color3?, soloTagTextColor: Color3?
 
 local ERRORS = {
 	TablesBusy = "Every table is busy. Try again in a moment.",
-	RankedLocked = string.format("Ranked unlocks at Level %d.", Config.Ranked.MIN_LEVEL),
+	RankedLocked = string.format("Ranked unlocks at Lv %d. Play matches to earn XP!", Config.Ranked.MIN_LEVEL),
 	InMatch = "You're already at a table.",
 	NoSuchCode = "No table with that code.",
 	BadCode = "That code doesn't look right.",
@@ -74,6 +79,28 @@ end
 
 function LobbyUIController.GetProfile(): any
 	return profile
+end
+
+-- Player XP level (server level system). nil before the server sends it.
+local function xpLevel(): number?
+	local lv = tonumber(player:GetAttribute("Level"))
+	if not lv and type(profile) == "table" and type(profile.level) == "table" then
+		lv = tonumber(profile.level.level)
+	end
+	return lv
+end
+
+function LobbyUIController.PlayerLevel(): number
+	return xpLevel() or 1
+end
+
+-- Ranked gate: player XP level >= Config.Ranked.MIN_LEVEL (old upgrade-sum rule only if no XP level exists yet).
+local function rankedUnlocked(): boolean
+	local lv = xpLevel()
+	if lv then
+		return lv >= Config.Ranked.MIN_LEVEL
+	end
+	return Config.IsRankedUnlocked(profile)
 end
 
 function LobbyUIController.Toast(text: string, kind: string?)
@@ -182,6 +209,109 @@ local function hasForeignLeave(): boolean
 	return tg ~= nil and tg:FindFirstChild("LeaveButton", true) ~= nil
 end
 
+--------------------------------------------------------------------------- level badge
+function refreshLevelBadge()
+	if not ready or not R.levelBadge then
+		return
+	end
+	local lv = xpLevel()
+	R.levelBadge.Visible = lv ~= nil
+	if not lv then
+		return
+	end
+	R.levelText.Text = string.format("Lv %d", lv)
+	local into = tonumber(player:GetAttribute("XP")) or (type(profile) == "table" and type(profile.level) == "table" and tonumber(profile.level.into)) or 0
+	local need = tonumber(player:GetAttribute("XPNext")) or (type(profile) == "table" and type(profile.level) == "table" and tonumber(profile.level.need)) or 0
+	local frac = need > 0 and math.clamp(into / need, 0, 1) or 1
+	Kit.Tween(R.levelFill, 0.4, { Size = UDim2.fromScale(math.max(frac, 0.04), 1) })
+end
+
+-- keep the badge just left of the auto-sized Glimmer pill (offsets are in unscaled design units)
+local function placeLevelBadge()
+	if not R.levelBadge then
+		return
+	end
+	local sc = lg:FindFirstChild("AutoScale") :: UIScale?
+	local s = (sc and sc.Scale > 0) and sc.Scale or 1
+	local w = R.pill.AbsoluteSize.X / s
+	R.levelBadge.Position = UDim2.new(1, -16 - math.max(w, 60) - 10, 0, 12)
+end
+
+--------------------------------------------------------------------------- Rosie's Bar card
+local function queueCtrl(): any
+	return ctrl("QueueUIController")
+end
+
+function refreshRosieCard()
+	if not ready or not R.solo then
+		return
+	end
+	local q = queueCtrl()
+	local st = q and type(q.GetState) == "function" and q.GetState() or nil
+	local pos = q and type(q.MyPosition) == "function" and q.MyPosition() or 0
+	local n = st and type(st.entries) == "table" and #st.entries or 0
+	local playing = st and type(st.playing) == "table" and #st.playing or 0
+	local bars = st and tonumber(st.bars) or 0
+	if pos > 0 then
+		R.solo.Sub.Text = string.format("You're #%d of %d in line", pos, n) .. (q.EtaText and ("  ·  " .. q.EtaText(pos):gsub("^Your turn in ", "")) or "")
+		R.soloTag.Text = "LEAVE"
+		R.solo.Tag.BackgroundColor3 = C.Plum
+		R.soloTag.TextColor3 = C.White
+	else
+		if n == 0 and (bars == 0 or playing < bars) then
+			R.solo.Sub.Text = string.format("%s is free! One-on-one at the bar", Theme.HOST_NAME or "Rosie")
+		else
+			local waitS = type(q.WaitSeconds) == "function" and q.WaitSeconds(0) or 0
+			R.solo.Sub.Text = string.format("%d in line", n)
+				.. (waitS >= 60 and string.format("  ·  ~%d min wait", math.floor(waitS / 60 + 0.5)) or "  ·  first come, first served")
+		end
+		R.soloTag.Text = "JOIN  ▶"
+		R.solo.Tag.BackgroundColor3 = soloTagColor or C.White
+		R.soloTag.TextColor3 = soloTagTextColor or C.Pink
+	end
+end
+
+local function toggleRosieQueue()
+	local q = queueCtrl()
+	if not q or type(q.Join) ~= "function" then
+		joinQueue("Solo", R.solo)
+		return
+	end
+	if busy then
+		return
+	end
+	busy = true
+	local okRun, runErr = pcall(function()
+		click()
+		local queued = q.MyPosition() > 0
+		local old = R.solo.Sub.Text
+		R.solo.Sub.Text = queued and "Leaving the line..." or "Joining the line..."
+		local ok, err
+		if queued then
+			ok, err = q.Leave()
+		else
+			ok, err = q.Join()
+		end
+		R.solo.Sub.Text = old
+		if ok then
+			if not queued then
+				LobbyUIController.CloseSheets()
+				U.CallFirst(q, { "Expand" })
+				toast("You're in line for " .. tostring(Theme.HOST_NAME or "Rosie") .. "'s bar!", "Reward")
+			else
+				toast("You left the line.", "Info")
+			end
+		else
+			toast(errText(err, queued and "Couldn't leave the line." or "Couldn't join the line."), "Error")
+		end
+	end)
+	busy = false
+	if not okRun then
+		warn("[LobbyUIController] " .. tostring(runErr))
+	end
+	refreshRosieCard()
+end
+
 local function refreshLobby()
 	if not ready then
 		return
@@ -195,12 +325,16 @@ local function refreshLobby()
 	setHudLobbyMode(not s)
 	R.amount.Text = Kit.Comma(glimmerValue())
 	R.dailyDot.Visible = canClaimDaily()
-	local locked = not Config.IsRankedUnlocked(profile)
+	local locked = not rankedUnlocked()
 	R.rankedLock.Visible = locked
 	R.rankedLock.Text.Text = string.format("🔒 Lv %d", Config.Ranked.MIN_LEVEL)
 	R.ranked.Title.TextTransparency = locked and 0.35 or 0
 	R.ranked.Icon.TextTransparency = locked and 0.35 or 0
-	R.ranked.Sub.Text = locked and string.format("Reach Level %d with upgrades", Config.Ranked.MIN_LEVEL) or "Fixed stats. Pure nerve."
+	local lv = xpLevel()
+	R.ranked.Sub.Text = locked and (lv and string.format("Unlocks at Lv %d (you're Lv %d)", Config.Ranked.MIN_LEVEL, lv)
+		or string.format("Unlocks at player Lv %d", Config.Ranked.MIN_LEVEL)) or "Fixed stats. Pure nerve."
+	refreshLevelBadge()
+	refreshRosieCard()
 end
 
 local function withBusy(fn)
@@ -215,9 +349,9 @@ local function withBusy(fn)
 	busy = false
 end
 
-local function joinQueue(mode: string, row: GuiObject)
-	if mode == "Ranked" and not Config.IsRankedUnlocked(profile) then
-		toast(string.format("Ranked unlocks at Level %d. Buy upgrades in the Shop!", Config.Ranked.MIN_LEVEL), "Info")
+function joinQueue(mode: string, row: GuiObject)
+	if mode == "Ranked" and not rankedUnlocked() then
+		toast(string.format("Ranked unlocks at Lv %d. Play matches to earn XP!", Config.Ranked.MIN_LEVEL), "Info")
 		return
 	end
 	withBusy(function()
@@ -225,7 +359,7 @@ local function joinQueue(mode: string, row: GuiObject)
 		local sub = row:FindFirstChild("Sub") :: TextLabel?
 		local old = sub and sub.Text
 		if sub then
-			sub.Text = mode == "Solo" and "Pouring your table..." or "Finding a table..."
+			sub.Text = (mode == "Solo" or mode == "Bots") and "Pouring your table..." or "Finding a table..."
 		end
 		local res = U.Invoke(Remotes and Remotes.JoinQueue, mode)
 		if sub and old then
@@ -517,6 +651,15 @@ local function bindGui(): boolean
 	R.playSheet = root:WaitForChild("PlaySheet")
 	local pb = R.playSheet:WaitForChild("Body")
 	R.solo = pb:WaitForChild("Solo")
+	R.soloTag = R.solo:WaitForChild("Tag"):WaitForChild("Text")
+	soloTagColor = R.solo.Tag.BackgroundColor3
+	soloTagTextColor = R.soloTag.TextColor3
+	R.bots = pb:WaitForChild("Bots", 5)
+	R.levelBadge = R.main:WaitForChild("LevelBadge", 5)
+	if R.levelBadge then
+		R.levelText = R.levelBadge:WaitForChild("Level")
+		R.levelFill = R.levelBadge:WaitForChild("Track"):WaitForChild("Fill")
+	end
 	R.quick = pb:WaitForChild("QuickPlay")
 	R.ranked = pb:WaitForChild("Ranked")
 	R.rankedLock = R.ranked:WaitForChild("Lock")
@@ -621,9 +764,21 @@ local function connectButtons()
 	end)
 
 	-- play sheet
-	R.solo.Activated:Connect(function()
-		joinQueue("Solo", R.solo)
-	end)
+	R.solo.Activated:Connect(toggleRosieQueue)
+	if R.bots then
+		R.bots.Activated:Connect(function()
+			joinQueue("Bots", R.bots)
+		end)
+	end
+	if R.levelBadge then
+		R.levelBadge.Activated:Connect(function()
+			click()
+			local lv = xpLevel() or 1
+			local into = tonumber(player:GetAttribute("XP")) or 0
+			local need = tonumber(player:GetAttribute("XPNext")) or 0
+			toast(need > 0 and string.format("Lv %d  ·  %d / %d XP to Lv %d", lv, into, need, lv + 1) or string.format("Lv %d", lv), "Info")
+		end)
+	end
 	R.quick.Activated:Connect(function()
 		joinQueue("Casual", R.quick)
 	end)
@@ -737,8 +892,25 @@ function LobbyUIController.Start()
 		ready = true
 		connectButtons()
 		startPulse()
-		R.solo.Sub.Text = SOLO_SUB
-		R.solo.Title.Text = "Solo vs " .. tostring(Theme.HOST_NAME or "Rosie")
+		R.solo.Title.Text = tostring(Theme.HOST_NAME or "Rosie") .. "'s Bar"
+		for _, a in { "Level", "XP", "XPNext" } do
+			player:GetAttributeChangedSignal(a):Connect(refreshLobby)
+		end
+		R.pill:GetPropertyChangedSignal("AbsoluteSize"):Connect(placeLevelBadge)
+		lg:FindFirstChild("AutoScale"):GetPropertyChangedSignal("Scale"):Connect(placeLevelBadge)
+		placeLevelBadge()
+		-- queue state from QueueUIController (auto-loaded sibling)
+		task.spawn(function()
+			for _ = 1, 50 do
+				local q = queueCtrl()
+				if q and q.Changed then
+					q.Changed:Connect(refreshRosieCard)
+					break
+				end
+				task.wait(0.2)
+			end
+			refreshRosieCard()
+		end)
 		-- push initial reduced-motion state to EffectsController
 		U.CallFirst(ctrl("EffectsController"), { "SetReducedMotion" }, player:GetAttribute("ReducedMotion") == true)
 

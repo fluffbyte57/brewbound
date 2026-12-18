@@ -18,6 +18,9 @@
 --   GetViewExtras(player, profile) -> table       ProfileView.monetization (DataService.BuildView)
 --   Player attributes written: EquippedHandSkin (string, "" = avatar's own), LabPass (boolean).
 --
+-- Rosie queue skips (Agent S): QueueBoost / QueueFront receipts add a token to profile.queueTokens inside the
+-- same Update as the receipt id; RosieQueueService.OnQueueProductGranted then spends it if it helps.
+--
 -- ProcessReceipt: single handler, idempotent. PurchaseId is appended to
 -- profile.processedReceipts in the SAME DataService.Update as the grant, and
 -- PurchaseGranted is returned only after the profile is saved (DataService.SaveNow
@@ -31,7 +34,7 @@ local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Co
 local MonetizationService = {}
 
 local PROFILE_WAIT = 10
-local REVIVE_MODES = { Casual = true, Solo = true, Private = true } -- Ranked never
+local REVIVE_MODES = { Casual = true, Solo = true, Private = true, Bots = true } -- Ranked never
 local LIVE_STATES = { Intro = true, Reveal = true, Picking = true, DrinkReveal = true, Settle = true }
 
 -- Injectable dependencies (tests replace these with fakes via _setDeps).
@@ -135,6 +138,15 @@ local function getTable(player)
 		-- Solo bars live in Workspace.SoloBars (model name = TableId).
 		local bars = workspace:FindFirstChild("SoloBars")
 		t = bars and bars:FindFirstChild(tableId)
+		if not t then
+			-- Rosie's lobby bars: Workspace.RosieBars.Bar<n> with attribute TableId = "RosieBar<n>".
+			local rosie = workspace:FindFirstChild("RosieBars")
+			if rosie then
+				for _, m in rosie:GetChildren() do
+					if m:GetAttribute("TableId") == tableId then t = m break end
+				end
+			end
+		end
 	end
 	return t, tableId
 end
@@ -649,6 +661,14 @@ local function applyGrant(profile, product)
 	if product.starterPack then
 		profile.starterPack = true
 	end
+	if product.queueToken == "boost" or product.queueToken == "front" then
+		-- Rosie-queue skip: stored as a token; RosieQueueService spends it (now if queued, else on next join).
+		local qt = type(profile.queueTokens) == "table" and profile.queueTokens or {}
+		qt.boost = tonumber(qt.boost) or 0
+		qt.front = tonumber(qt.front) or 0
+		qt[product.queueToken] += 1
+		profile.queueTokens = qt
+	end
 	if product.glimmer then
 		local cs = lazyServer("CurrencyService")
 		if cs and type(cs.ApplyToProfile) == "function" then
@@ -723,6 +743,14 @@ function MonetizationService.ProcessReceipt(receiptInfo)
 		elseif fromAd then
 			local left = MonetizationService.AdRevivesLeft(player)
 			notify(player, "Reward", ("Free revive added! %d ad revive%s left today."):format(left, left == 1 and "" or "s"))
+		elseif product.queueToken then
+			-- RosieQueueService applies the stored token (if the buyer is queued) and sends the toast.
+			local rq = lazyServer("RosieQueueService")
+			if rq and type(rq.OnQueueProductGranted) == "function" then
+				task.spawn(rq.OnQueueProductGranted, player, product.queueToken)
+			else
+				notify(player, "Reward", "Queue skip saved for Rosie's Bar.")
+			end
 		elseif product.starterPack then
 			notify(player, "Reward", "Starter Pack unlocked: 3 revives, 1,500 Glimmer and Velvet Night hands!")
 		else

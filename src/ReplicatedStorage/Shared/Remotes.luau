@@ -41,6 +41,15 @@ local DEFINITIONS = {
 	-- ShopAction(action, arg?) -> Result{data = ProfileView?}  BuyHandSkin | EquipHandSkin | BuyStarterPack |
 	--   SubscribeLabPass | ClaimLabPass
 	{ name = "ShopAction", class = "RemoteFunction" },
+	-- Rosie's Bar queue + levels (Agent S, Server.RosieQueueService / LevelService; CONTRACT section 8)
+	-- RosieQueue(action: "Join"|"Leave"|"Get") -> Result{data = QueueState}
+	{ name = "RosieQueue", class = "RemoteFunction" },
+	-- RosieQueueState(state: QueueState)  server -> every player on each change (debounced)
+	{ name = "RosieQueueState", class = "RemoteEvent" },
+	-- RosieQueueCall(barTableId: string, seatsAt: number (server time))  server -> the player whose turn it is
+	{ name = "RosieQueueCall", class = "RemoteEvent" },
+	-- LevelUp(newLevel: number, glimmerReward: number)  server -> that player
+	{ name = "LevelUp", class = "RemoteEvent" },
 }
 
 local Remotes = {}

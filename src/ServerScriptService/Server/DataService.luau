@@ -201,6 +201,9 @@ local function defaultProfile()
 		adRewards = { day = 0, count = 0 },
 		starterPack = false,
 		labPass = { day = 0 },
+		-- Agent S: player XP (level = Config.LevelFromXP(xp)) and unused paid Rosie-queue skips.
+		xp = 0,
+		queueTokens = { boost = 0, front = 0 },
 	}
 end
 DataService.DefaultProfile = defaultProfile
@@ -380,6 +383,11 @@ function DataService.BuildView(player)
 		ranked = deepCopy(p.ranked),
 		stats = deepCopy(p.stats),
 		passes = passes,
+		level = (function()
+			local lv, into, need = Config.LevelFromXP(p.xp)
+			return { level = lv, xp = p.xp or 0, into = into, need = need }
+		end)(),
+		queueTokens = deepCopy(p.queueTokens),
 		monetization = (function()
 			if mon and type(mon.GetViewExtras) == "function" then
 				local ok, res = pcall(mon.GetViewExtras, player, p)
