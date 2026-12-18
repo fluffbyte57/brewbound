@@ -29,6 +29,13 @@ Config.Table = {
 
 -- Solo = one-on-one vs Rosie at a private bar (ServerStorage.SoloBarTemplate cloned into
 -- Workspace.SoloBars as "Solo<n>" at x = BAR_X0 - BAR_SPACING*(n-1)). Added by Agent S.
+-- Round-table bots use the seated human's Roblox friends (avatar + display name). Server.FriendBots.
+Config.FriendBots = {
+	ENABLED = true,
+	CACHE_SIZE = 6, -- friend avatars prebuilt per player on join
+	FETCH_PAGES = 2, -- friends list pages read (up to ~100 friends)
+}
+
 Config.Solo = {
 	OPPONENT_NAME = "Rosie",
 	OPPONENT_PERSONALITY = "Balanced", -- BotBrain personality (same rules, same odds, no cheating)

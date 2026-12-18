@@ -780,7 +780,8 @@ local function renderLabel(i: number)
 	local mine = S.picked == i
 	-- Odds are shown during Reveal, then hidden while picking (Config.Flask.HIDE_ODDS_WHILE_PICKING):
 	-- players must remember them.
-	if S.state == "Picking" and Config.Flask.HIDE_ODDS_WHILE_PICKING then
+	local hidden = S.state == "Picking" and Config.Flask.HIDE_ODDS_WHILE_PICKING
+	if hidden then
 		L.chance.Text = "?"
 	else
 		L.chance.Text = f.chance and (tostring(f.chance) .. "%") or "??%"
@@ -791,7 +792,9 @@ local function renderLabel(i: number)
 	local pts = tox
 	if pts and f.kind == "Mystery" then pts = math.floor(pts * (Config.Specials.Mystery.PAYOUT_MULT or 1.5)) end
 	if pts and f.kind == "Double" then pts *= (Config.Specials.Double.POINTS_MULT or 2) end
-	if selected or mine then
+	if hidden then
+		L.sub.Text = "" -- points/toxicity are hidden while picking too (memory test)
+	elseif selected or mine then
 		L.sub.Text = (pts and pts > 0) and string.format('<font color="%s">+%d pts</font>', hex(C.PinkSoft), pts)
 			or (f.kind == "Mystery" and "x1.5 pts" or "")
 	elseif tox and tox > 0 then

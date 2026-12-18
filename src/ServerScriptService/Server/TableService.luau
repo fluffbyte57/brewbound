@@ -437,22 +437,41 @@ local function fillBots(tbl)
 	end
 	local botN = 0
 	local personalities = Config.Table.BOT_PERSONALITIES
+	-- Bots wear the first seated human's friends (prefetched; never yields). Missing/short list -> apprentices.
+	local friends = {}
+	do
+		local okFB, FB = pcall(require, script.Parent:FindFirstChild("FriendBots"))
+		local host = humans(tbl)[1]
+		if okFB and type(FB) == "table" and host and host.player then
+			local okTake, list = pcall(FB.Take, host.player, math.max(FILL_TO - count, 0))
+			if okTake and type(list) == "table" then friends = list end
+		end
+	end
 	for i = 1, Config.Table.MAX_PLAYERS do
 		if count >= FILL_TO then break end
 		if not tbl.seats[i] then
 			botN += 1
 			count += 1
+			local friend = friends[botN]
 			tbl.seats[i] = GaugeService.NewParticipant({
 				player = nil,
 				userId = -i,
 				seatIndex = i,
 				isBot = true,
 				personality = personalities[((botN - 1) % #personalities) + 1],
-				displayName = Config.Table.BOT_NAMES[i] or ("Apprentice " .. i),
+				displayName = friend and friend.displayName or Config.Table.BOT_NAMES[i] or ("Apprentice " .. i),
 				seatInstance = seatPart(tbl, i),
 				tbl = tbl,
 			})
+			if friend then
+				tbl.seats[i].friendModel = friend.model -- consumed by NpcHost.SpawnBotBody
+				tbl.seats[i].friendUserId = friend.userId
+			end
 		end
+	end
+	-- destroy any prebuilt clones we did not use
+	for k = botN + 1, #friends do
+		if friends[k].model then friends[k].model:Destroy() end
 	end
 end
 

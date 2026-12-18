@@ -642,10 +642,16 @@ function NpcHost.SpawnBotBody(tbl, p)
 	if not p or not p.isBot or not tbl.model then return nil end
 	local seat = tbl.model:FindFirstChild("Seat" .. p.seatIndex)
 	local folder = botFolder(tbl)
-	local template = getBotTemplate()
-	if not seat or not seat:IsA("BasePart") or not folder or not template then return nil end
+	local friendModel = p.friendModel
+	p.friendModel = nil -- one use; a re-spawn falls back to an apprentice body
+	local template = friendModel or getBotTemplate()
+	if not seat or not seat:IsA("BasePart") or not folder or not template then
+		if friendModel then friendModel:Destroy() end
+		return nil
+	end
 	NpcHost.RemoveBotBody(tbl, p.seatIndex)
-	local body = template:Clone()
+	local isFriend = friendModel ~= nil
+	local body = isFriend and friendModel or template:Clone()
 	body.Name = "Bot" .. p.seatIndex
 	body:SetAttribute("SeatIndex", p.seatIndex)
 	body:SetAttribute("UserId", p.userId)
@@ -681,7 +687,8 @@ function NpcHost.SpawnBotBody(tbl, p)
 	end
 	local colour = BOT_COLOURS[((p.seatIndex - 1) % #BOT_COLOURS) + 1]
 	-- Robe tint: recolour untextured clothing bits (fallback rig) + a coloured apprentice hat (all rigs).
-	local bc = body:FindFirstChildOfClass("BodyColors")
+	-- Friend avatars keep their own look (no tint, no hat).
+	local bc = (not isFriend) and body:FindFirstChildOfClass("BodyColors") or nil
 	if bc then
 		bc.TorsoColor3 = colour
 		bc.LeftLegColor3 = colour:Lerp(Color3.new(0, 0, 0), 0.3)
@@ -693,11 +700,11 @@ function NpcHost.SpawnBotBody(tbl, p)
 		"RightLowerArm", "LeftUpperLeg", "RightUpperLeg" } do
 		local part = body:FindFirstChild(partName)
 		local sa = part and part:FindFirstChildOfClass("SurfaceAppearance")
-		if sa then
+		if sa and not isFriend then
 			pcall(function() (sa :: any).Color = tint end)
 		end
 	end
-	addHat(body, colour)
+	if not isFriend then addHat(body, colour) end
 	-- Sitting pose (signs verified in play test): thighs forward, shins down, arms down/forward.
 	rotateMotor(body, "LeftHip", CFrame.Angles(math.rad(-90), 0, 0))
 	rotateMotor(body, "RightHip", CFrame.Angles(math.rad(-90), 0, 0))
