@@ -281,14 +281,36 @@ local function mirrored(): boolean
 	return Cam ~= nil and Cam.GetLayout ~= nil and Cam.GetLayout() == "Bar"
 end
 
+-- A/D (and bumpers) step through the flasks in their ON-SCREEN left-to-right order, because the end-of-Reveal
+-- shuffle moves flasks around (ids stay with their models). Falls back to id order if models are missing.
+local function spatialStep(dir: number): number?
+	local cam = workspace.CurrentCamera
+	local models = SelectionController.GetFlaskModels()
+	local order = {}
+	for id, m in models do
+		if cam and m and m.Parent then
+			local p = cam:WorldToViewportPoint(m:GetPivot().Position)
+			table.insert(order, { id = id, x = p.X })
+		end
+	end
+	if #order < 2 then return nil end
+	table.sort(order, function(a, b) return a.x < b.x end)
+	local at = 0
+	for k, e in order do
+		if e.id == selected then at = k end
+	end
+	if at == 0 then return order[dir > 0 and 1 or #order].id end
+	return order[((at - 1 + dir) % #order) + 1].id
+end
+
 function SelectionController.SelectNext()
 	if not active then return end
-	SelectionController.SelectFlask(SelectionController.Cycle(selected, mirrored() and -1 or 1))
+	SelectionController.SelectFlask(spatialStep(1) or SelectionController.Cycle(selected, mirrored() and -1 or 1))
 end
 
 function SelectionController.SelectPrev()
 	if not active then return end
-	SelectionController.SelectFlask(SelectionController.Cycle(selected, mirrored() and 1 or -1))
+	SelectionController.SelectFlask(spatialStep(-1) or SelectionController.Cycle(selected, mirrored() and 1 or -1))
 end
 
 function SelectionController.Confirm(i: number?): boolean

@@ -771,6 +771,14 @@ local function labelAnchor(m: Model): BasePart?
 	return m:FindFirstChildWhichIsA("BasePart", true)
 end
 
+-- true while the server spins/swaps the flasks at the end of Reveal (table model attribute)
+local lastShuffling = false
+local function shuffling(): boolean
+	local cam = ctrl("CameraController")
+	local ok, m = pcall(function() return cam and cam.GetTableModel and cam.GetTableModel() end)
+	return ok and m ~= nil and m:GetAttribute("Shuffling") == true
+end
+
 local function renderLabel(i: number)
 	local L = labels[i]
 	local f = S.flasks[i]
@@ -780,7 +788,8 @@ local function renderLabel(i: number)
 	local mine = S.picked == i
 	-- Odds are shown during Reveal, then hidden while picking (Config.Flask.HIDE_ODDS_WHILE_PICKING):
 	-- players must remember them.
-	local hidden = S.state == "Picking" and Config.Flask.HIDE_ODDS_WHILE_PICKING
+	local moving = shuffling()
+	local hidden = moving or (S.state == "Picking" and Config.Flask.HIDE_ODDS_WHILE_PICKING)
 	if hidden then
 		L.chance.Text = "?"
 	else
@@ -811,7 +820,7 @@ local function renderLabel(i: number)
 	elseif info.special then
 		tag = info.displayName
 	end
-	L.tag.Text = tag
+	L.tag.Text = moving and "" or tag
 	L.tag.TextColor3 = mine and C.Pink or C.PinkSoft
 end
 
@@ -830,6 +839,11 @@ local function stepLabels(dt: number)
 	local vpY = cam and cam.ViewportSize.Y or 720
 	local h = math.clamp(vpY * 0.095, 40, 120)
 	local want = labelsWanted()
+	local nowShuffling = want and shuffling() or false
+	if nowShuffling ~= lastShuffling then
+		lastShuffling = nowShuffling
+		renderLabels()
+	end
 	local models = want and flaskModels() or {}
 	local s = sel()
 	local hovered = (s and s.GetHovered and s.IsActive and s.IsActive()) and s.GetHovered() or nil

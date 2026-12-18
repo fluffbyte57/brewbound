@@ -749,8 +749,21 @@ function RoundStateMachine.RunMatch(tbl)
 			end
 		end
 
-		setState(tbl, "Reveal", Config.Round.REVEAL_TIME)
+		-- Reveal = odds on show, then (Config.Flask.SHUFFLE) the flasks spin and swap places in the last
+		-- SHUFFLE.TIME seconds of the phase, so players have to track where each one went.
+		local SH = Config.Flask.SHUFFLE
+		local shuffleT = (SH and SH.ENABLED and tbl.model) and SH.TIME or 0
+		setState(tbl, "Reveal", Config.Round.REVEAL_TIME + shuffleT)
 		if tbl.model then pcall(NpcHost.SpawnFlasks, tbl, tbl.flasks) end
+		if shuffleT > 0 then
+			local phaseEnd, myFlasks = tbl.phaseEnd, tbl.flasks
+			local d = scaled(tbl, shuffleT)
+			task.spawn(function()
+				while now() < phaseEnd - d and not tbl.aborted do task.wait(0.05) end
+				if tbl.aborted or tbl.flasks ~= myFlasks or tbl.state ~= "Reveal" then return end
+				pcall(NpcHost.ShuffleFlasks, tbl, math.max(phaseEnd - now() - 0.1, 0.3), SH.SWAPS)
+			end)
+		end
 		sendFlasks(tbl)
 		if round == Config.Flask.LATE_ROUND_START then
 			quip(tbl, "LateRound")

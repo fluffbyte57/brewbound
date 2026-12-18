@@ -469,6 +469,7 @@ end
 
 function NpcHost.SpawnFlasks(tbl, flasks)
 	if not tbl.model then return end
+	tbl.model:SetAttribute("Shuffling", false) -- never let a failed shuffle leave labels hidden
 	NpcHost.ClearFlasks(tbl)
 	local spawns = tbl.model:FindFirstChild("FlaskSpawns")
 	local models = Shared:FindFirstChild("FlaskModels")
@@ -540,6 +541,82 @@ function NpcHost.SpawnFlasks(tbl, flasks)
 			end)
 		end
 	end
+end
+
+-- Shell-game shuffle at the end of Reveal: `swaps` random pair swaps, each flask arcing sideways in a random
+-- direction and spinning around its own vertical axis. Models keep their FlaskId (labels, picking, hands and
+-- Rosie all follow the model), so only their positions change. Sets tbl.model attribute Shuffling while moving.
+function NpcHost.ShuffleFlasks(tbl, duration: number, swaps: number?)
+	local folder = tbl.model and tbl.model:FindFirstChild("LiveFlasks")
+	if not folder then return end
+	local models = {}
+	for _, m in folder:GetChildren() do
+		if m:IsA("Model") and m:GetAttribute("FlaskId") then table.insert(models, m) end
+	end
+	if #models < 2 then return end
+	-- Vary the swap count (odd and even) so every arrangement is reachable; if the planned swaps would put
+	-- every flask back on its own spot, the last swap is forced to change something.
+	local base = math.max(1, swaps or 4)
+	local n = rng:NextInteger(math.max(1, base - 1), base + 1)
+	local per = math.max(duration / n, 0.15)
+	local flasksAtStart = tbl.flasks
+	local home = {}
+	for k, m in models do home[m] = m:GetPivot().Position end
+	local at = {}
+	for k, m in models do at[m] = home[m] end
+	tbl.model:SetAttribute("Shuffling", true)
+	for step = 1, n do
+		if tbl.flasks ~= flasksAtStart or tbl.state ~= "Reveal" then break end
+		local i = rng:NextInteger(1, #models)
+		local j = rng:NextInteger(1, #models - 1)
+		if j >= i then j += 1 end
+		if step == n then
+			-- would this last swap leave everything where it started? pick a pair that avoids that
+			local function identityAfter(x, y)
+				for _, m in models do
+					local pos = at[m]
+					if m == models[x] then pos = at[models[y]] elseif m == models[y] then pos = at[models[x]] end
+					if (pos - home[m]).Magnitude > 0.05 then return false end
+				end
+				return true
+			end
+			if identityAfter(i, j) then
+				for x = 1, #models do
+					for y = x + 1, #models do
+						if not identityAfter(x, y) then i, j = x, y break end
+					end
+					if not identityAfter(i, j) then break end
+				end
+			end
+		end
+		at[models[i]], at[models[j]] = at[models[j]], at[models[i]]
+		local a, b = models[i], models[j]
+		if not (a.Parent and b.Parent) then break end
+		local ca, cb = a:GetPivot(), b:GetPivot()
+		local pa, pb = ca.Position, cb.Position
+		local flat = Vector3.new(pb.X - pa.X, 0, pb.Z - pa.Z)
+		local side = flat.Magnitude > 1e-3 and flat.Unit:Cross(Vector3.yAxis) or Vector3.xAxis
+		local arc = (rng:NextNumber() < 0.5 and -1 or 1) * math.clamp(flat.Magnitude * 0.55, 0.4, 2)
+		local spinA = (rng:NextNumber() < 0.5 and -1 or 1) * math.pi * 2
+		local spinB = (rng:NextNumber() < 0.5 and -1 or 1) * math.pi * 2
+		local rotA, rotB = ca - pa, cb - pb
+		local t0 = os.clock()
+		while true do
+			local t = math.min((os.clock() - t0) / per, 1)
+			local e = t * t * (3 - 2 * t) -- smoothstep
+			local lift = Vector3.yAxis * math.sin(math.pi * e) * 0.25
+			local posA = pa:Lerp(pb, e) + side * math.sin(math.pi * e) * arc + lift
+			local posB = pb:Lerp(pa, e) - side * math.sin(math.pi * e) * arc + lift
+			if a.Parent then a:PivotTo(CFrame.new(posA) * CFrame.Angles(0, spinA * e, 0) * rotA) end
+			if b.Parent then b:PivotTo(CFrame.new(posB) * CFrame.Angles(0, spinB * e, 0) * rotB) end
+			if t >= 1 then break end
+			RunService.Heartbeat:Wait()
+		end
+		-- land exactly on the other's spot with the original upright orientation
+		if a.Parent then a:PivotTo(CFrame.new(pb) * rotA) end
+		if b.Parent then b:PivotTo(CFrame.new(pa) * rotB) end
+	end
+	if tbl.model then tbl.model:SetAttribute("Shuffling", false) end
 end
 
 ------------------------------------------------------------------------

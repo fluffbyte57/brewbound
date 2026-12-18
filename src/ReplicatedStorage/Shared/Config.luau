@@ -91,6 +91,9 @@ Config.Flask = {
 	LATE_ROUND_TOX_BONUS = 3, -- ...every flask gets +3 T
 	ROLL_RULE = "roll < chance", -- roll = rng:NextInteger(0, 99); success if roll < chance
 	HIDE_ODDS_WHILE_PICKING = true, -- odds show during Reveal, then turn into "?" while picking (memory test)
+	-- End of Reveal: flasks spin and swap places in random directions (NpcHost.ShuffleFlasks); labels hide
+	-- while the table model attribute Shuffling is true. Flask ids stay with their models.
+	SHUFFLE = { ENABLED = true, TIME = 2.4, SWAPS = 4 },
 }
 
 function Config.ComputeChance(toxicity: number, jitter: number): number
