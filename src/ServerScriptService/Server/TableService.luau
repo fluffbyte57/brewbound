@@ -37,6 +37,14 @@
 --   (RosieQueueService: one match per turn while the queue is non-empty).
 -- BOTS (Agent S): JoinQueue(player, "Bots") reserves a free lobby round table (locked, mode "Bots", Casual
 --   rules, Glimmer x SOLO_MULT), seats the player and starts at once with 3 apprentice bots.
+-- BECOME ROSIE (Agent S): a human Rosie (Server.BecomeRosieService) is a real participant in a Rosie bar's Seat2
+--   (p.isHostPlayer = true, displayName "Rosie", userId = her UserId) created by InstallHostPlayer and kept between
+--   matches. She is never a "human" for start / abort / rematch / leave logic (humans() excludes her), never
+--   seated physically (her body stands at HostMark), and cannot SeatPlayer / JoinQueue / LeaveTable
+--   (err "YouAreRosie"). TableService.RemoveHostPlayer turns her participant into NPC Rosie in place when a match
+--   is running (gauge/points/KO kept). PlayerRemoving routes to the handler set by SetHostHandler(fn(player, reason)).
+--   TableService.IsHostPlayer(player) -> boolean. Studio: TableService._devStartMatch(tbl, fakeChallenger?).
+--   Lobby round tables get no Host NPC (Config.RoundTables.HOST_NPC = false); HostSeat is never used for anything.
 -- Start rules: Solo / Bots start at once. Otherwise: full (6 humans) = now; 2+ humans = 15 s
 --   (Config.Table.MATCH_START_DELAY) after the 2nd sits; a lone human starts with bots after
 --   SOLO_FALLBACK_DELAY. Empty seats are filled with bots up to FILL_TO participants.
@@ -63,6 +71,7 @@ local rematchBlocker: ((any) -> boolean)? = nil
 local tables: { [string]: any } = {}
 local order: { string } = {}
 local seatOf: { [Player]: any } = {} -- player -> participant
+local hostHandler: ((Player, string) -> ())? = nil -- BecomeRosieService: human Rosie left the server
 
 local function newSignal()
 	local handlers = {}
@@ -101,9 +110,19 @@ local function humans(tbl)
 	local list = {}
 	for i = 1, Config.Table.MAX_PLAYERS do
 		local p = tbl.seats[i]
-		if p and not p.isBot and not p.left then table.insert(list, p) end
+		if p and not p.isBot and not p.isHostPlayer and not p.left then table.insert(list, p) end
 	end
 	return list
+end
+
+local function isHostPlayerAttr(player): boolean
+	return typeof(player) == "Instance"
+		and (player:GetAttribute("IsHostRosie") == true or player:GetAttribute("HostWaiting") == true)
+end
+
+function TableService.IsHostPlayer(player): boolean
+	local p = seatOf[player]
+	return (p ~= nil and p.isHostPlayer == true) or isHostPlayerAttr(player)
 end
 
 local function seatPart(tbl, i)
@@ -117,7 +136,8 @@ local function updateSeatAttrs(tbl, i)
 	seat:SetAttribute("UserId", p and not p.left and p.userId or 0)
 	seat:SetAttribute("IsBot", p ~= nil and p.isBot or false)
 	seat:SetAttribute("DisplayName", p and not p.left and p.displayName or "")
-	if not (p and p.isBot) then
+	seat:SetAttribute("IsHost", p ~= nil and not p.left and (p.isHostBot == true or p.isHostPlayer == true))
+	if not (p and (p.isBot or p.isHostPlayer)) then
 		GaugeService.ClearAttributes(seat, true)
 	end
 	local prompt = seat:FindFirstChild("SeatPrompt")
@@ -287,6 +307,7 @@ end
 local scheduleStart -- forward
 
 function TableService.SeatPlayer(player: Player, tableId: string, seatIndex: number?, opts)
+	if TableService.IsHostPlayer(player) then return result(false, "YouAreRosie") end
 	local tbl = tables[tableId]
 	if not tbl then return result(false, "NoTable") end
 	local existing = seatOf[player]
@@ -352,6 +373,8 @@ end
 function TableService.LeaveTable(player: Player)
 	local p = seatOf[player]
 	if not p then return result(false, "NotSeated") end
+	-- A human Rosie only leaves through BecomeRosieService (Stop / reset / PlayerRemoving -> hostHandler).
+	if p.isHostPlayer then return result(false, "YouAreRosie") end
 	local tbl = p.tbl
 	seatOf[player] = nil
 	GaugeService.Unregister(player)
@@ -630,6 +653,7 @@ local function joinSolo(player: Player)
 end
 
 function TableService.JoinQueue(player: Player, mode)
+	if TableService.IsHostPlayer(player) then return result(false, "YouAreRosie") end
 	if type(mode) ~= "string" or not VALID_MODES[mode] then return result(false, "BadMode") end
 	if mode == "Private" then return result(false, "UseJoinByCode") end
 	local current = seatOf[player]
@@ -890,7 +914,11 @@ function TableService.CreateTable(cframe: CFrame)
 		m.Name = "Table" .. n
 	end
 	m:SetAttribute("TableId", m.Name)
-	if not m:FindFirstChild("Host") then
+	if not (Config.RoundTables and Config.RoundTables.HOST_NPC) then
+		-- Lobby round tables have no host NPC.
+		local h = m:FindFirstChild("Host")
+		if h then h:Destroy() end
+	elseif not m:FindFirstChild("Host") then
 		local hostTemplate = ServerStorage:FindFirstChild("HostNPC")
 		local seatPart = m:FindFirstChild("HostSeat")
 		if hostTemplate and seatPart then
@@ -907,6 +935,106 @@ function TableService.CreateTable(cframe: CFrame)
 	return TableService.RegisterTable(m)
 end
 
+------------------------------------------------------------------------
+-- Become Rosie (human Rosie in a bar's Seat2; Server.BecomeRosieService is the only caller)
+------------------------------------------------------------------------
+function TableService.SetHostHandler(fn)
+	hostHandler = fn
+end
+
+-- Seats `player` as Rosie (seat Config.Solo.OPPONENT_SEAT) at an idle bar. Returns participant or (nil, err).
+function TableService.InstallHostPlayer(tbl, player: Player)
+	if not tbl or not tbl.isBar then return nil, "NoBar" end
+	if tbl.running then return nil, "MatchInProgress" end
+	if seatOf[player] then return nil, "Seated" end
+	local i = Config.Solo.OPPONENT_SEAT
+	local cur = tbl.seats[i]
+	if cur and not cur.isBot then return nil, "SeatTaken" end
+	if cur then
+		tbl.seats[i] = nil
+		GaugeService.ClearAttributes(cur.seatInstance, true)
+	end
+	local p = GaugeService.NewParticipant({
+		player = player,
+		userId = player.UserId,
+		seatIndex = i,
+		isBot = false,
+		displayName = Config.Solo.OPPONENT_NAME,
+		seatInstance = seatPart(tbl, i),
+		tbl = tbl,
+	})
+	p.isHostPlayer = true
+	p.timeoutStreak = 0
+	tbl.seats[i] = p
+	seatOf[player] = p
+	GaugeService.Register(player, p)
+	setPlayerAttrs(player, tbl.id, i)
+	GaugeService.SetupForMatch(p, tbl.mode)
+	updateSeatAttrs(tbl, i)
+	if tbl.state == "Waiting" then broadcastWaiting(tbl, 0) end
+	return p
+end
+
+-- Takes a human Rosie off her bar. Mid-match her participant becomes NPC Rosie in place (gauge, points, KO and
+-- skips kept); otherwise the seat is emptied. Returns (participant?, tbl?, convertedMidMatch).
+function TableService.RemoveHostPlayer(player: Player, p)
+	p = p or seatOf[player]
+	if not p or not p.isHostPlayer then return nil, nil, false end
+	local tbl = p.tbl
+	if seatOf[player] == p then seatOf[player] = nil end
+	if GaugeService.GetParticipant(player) == p then GaugeService.Unregister(player) end
+	if player.Parent then clearPlayerAttrs(player) end
+	local converted = false
+	if tbl and tbl.seats[p.seatIndex] == p then
+		if tbl.running then
+			p.player = nil
+			p.isHostPlayer = nil
+			p.isBot = true
+			p.isHostBot = true
+			p.userId = Config.Solo.OPPONENT_USER_ID or -p.seatIndex
+			p.displayName = Config.Solo.OPPONENT_NAME
+			p.personality = Config.Solo.OPPONENT_PERSONALITY
+			p.timeoutStreak = nil
+			converted = true
+			GaugeService.Sync(p)
+		else
+			tbl.seats[p.seatIndex] = nil
+			GaugeService.ClearAttributes(p.seatInstance, true)
+		end
+		updateSeatAttrs(tbl, p.seatIndex)
+		if not tbl.running and tbl.state == "Waiting" then broadcastWaiting(tbl, 0) end
+	end
+	return p, tbl, converted
+end
+
+-- Studio only (DevHooks): start a match now; fakeChallenger seats a bot "challenger" on Seat1 and lets the
+-- match run without a human challenger (tbl.allowBotsOnly until it ends).
+function TableService._devStartMatch(tbl, fakeChallenger: boolean?)
+	if not tbl or tbl.running then return false, "Busy" end
+	if fakeChallenger then
+		if tbl.seats[1] then return false, "Seat1Taken" end
+		tbl.seats[1] = GaugeService.NewParticipant({
+			player = nil,
+			userId = -1,
+			seatIndex = 1,
+			isBot = true,
+			personality = "Balanced",
+			displayName = "Test Challenger",
+			seatInstance = seatPart(tbl, 1),
+			tbl = tbl,
+		})
+		tbl.allowBotsOnly = true
+	end
+	startMatch(tbl)
+	if fakeChallenger then
+		task.spawn(function()
+			while tbl.running do task.wait(0.5) end
+			tbl.allowBotsOnly = nil
+		end)
+	end
+	return true
+end
+
 function TableService.Init()
 	local folder = workspace:FindFirstChild("Tables")
 	if folder then
@@ -921,6 +1049,13 @@ function TableService.Start()
 	if r then
 		-- JoinQueue / CreatePrivateTable / JoinByCode are owned by LobbyQueue (single binding).
 		RemoteGuard.Connect(r.LeaveTable, "LeaveTable", function(player)
+			local p = seatOf[player]
+			if p and p.isHostPlayer then
+				if r.Notify then
+					r.Notify:FireClient(player, "Info", "You're Rosie! Use \"Stop being Rosie\" to leave the bar.")
+				end
+				return
+			end
 			TableService.LeaveTable(player)
 		end)
 		RemoteGuard.Connect(r.SpectateReaction, "SpectateReaction", function(player, reaction)
@@ -933,7 +1068,12 @@ function TableService.Start()
 		end)
 	end
 	Players.PlayerRemoving:Connect(function(player)
-		if seatOf[player] then TableService.LeaveTable(player) end
+		local p = seatOf[player]
+		if p and p.isHostPlayer then
+			if hostHandler then task.spawn(hostHandler, player, "left") end
+		elseif p then
+			TableService.LeaveTable(player)
+		end
 	end)
 	for _, p in Players:GetPlayers() do
 		if p:GetAttribute("TableId") == nil then setPlayerAttrs(p, "", 0) end
@@ -942,7 +1082,7 @@ function TableService.Start()
 	local function hookCharacter(player: Player)
 		player.CharacterAdded:Connect(function()
 			local p = seatOf[player]
-			if not (p and p.tbl and p.tbl.isBar and not p.left) then return end
+			if not (p and p.tbl and p.tbl.isBar and not p.left and not p.isHostPlayer) then return end
 			task.delay(0.5, function()
 				if seatOf[player] ~= p or p.left then return end
 				local seat = seatPart(p.tbl, p.seatIndex)

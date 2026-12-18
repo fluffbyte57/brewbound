@@ -37,6 +37,7 @@ local REVIVE_ERRORS = {
 	ModeNoRevive = "No revives at this table",
 	MatchNotLive = "The match is over",
 	NotKnockedOut = "You're still standing!",
+	HostNoRevive = "Rosie can't be revived",
 }
 
 local function ctrl(name)
@@ -397,8 +398,13 @@ local function hideRevive()
 	refreshSpectate()
 end
 
+local function isHostRosie(): boolean
+	return player:GetAttribute("IsHostRosie") == true
+end
+
 local function reviveAllowed(): boolean
-	return S.mode ~= "Ranked" and not revivedThisMatch
+	-- Become Rosie: the human Rosie never gets a revive offer (server answers HostNoRevive anyway)
+	return S.mode ~= "Ranked" and not revivedThisMatch and not isHostRosie()
 end
 
 local function offerRevive()
@@ -560,7 +566,22 @@ local function showResults(tableId: string, standings: any)
 	end
 	local function nameOf(st)
 		if not st then return "Nobody" end
-		if (st.userId or 0) < 0 and (S.mode == "Solo" or #standings <= 2) then return Theme.HOST_NAME end
+		-- host seat (NPC or human Rosie): named by the seat's isHost flag; old servers: the bar's bot
+		local hostSeat = st.isHost == true
+		if not hostSeat then
+			for _, s in S.seats do
+				if s.userId == st.userId and s.isHost == true then hostSeat = true end
+			end
+		end
+		if not hostSeat and (st.userId or 0) < 0 and S.layout == "Bar" then hostSeat = true end
+		if hostSeat then
+			local plr = (st.userId or 0) > 0 and Players:GetPlayerByUserId(st.userId) or nil
+			if plr then
+				local fmt = (Config :: any).HumanRosie and (Config :: any).HumanRosie.NAME_FORMAT or "Rosie (%s)"
+				return string.format(fmt, plr.DisplayName)
+			end
+			return Theme.HOST_NAME
+		end
 		return tostring(st.displayName or U.DisplayNameFor(st.userId or 0, S.seats))
 	end
 	if mine and mine.place == 1 then
@@ -589,6 +610,18 @@ local function showResults(tableId: string, standings: any)
 	voteToken += 1
 	local token = voteToken
 	task.spawn(showXpRow, token, mine)
+	-- Become Rosie: the human Rosie never votes and never leaves from here (Stop being Rosie does that)
+	if isHostRosie() then
+		setBtn(R.yes, false)
+		R.yes.Text = "Next challenger soon"
+		R.yes.TextSize = 17
+		R.lobby.Text = "Close"
+		task.delay(Config.Round.REMATCH_VOTE_TIME + 3, function()
+			if token == voteToken then hideResults() end
+		end)
+		return
+	end
+	R.lobby.Text = "Leave"
 	-- Rosie's bar with people waiting: one match per turn, no rematch (bar attribute NoRematch)
 	local noRematch = false
 	local bars = workspace:FindFirstChild("RosieBars")
@@ -699,6 +732,10 @@ function KnockoutUIController.Start()
 			if R.yes.Active then vote(true) end
 		end)
 		R.lobby.Activated:Connect(function()
+			if isHostRosie() then
+				hideResults()
+				return
+			end
 			if R.yes.Active then vote(false) end
 			if Remotes and Remotes.LeaveTable then Remotes.LeaveTable:FireServer() end
 			hideResults()

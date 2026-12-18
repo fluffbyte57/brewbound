@@ -50,6 +50,14 @@ local DEFINITIONS = {
 	{ name = "RosieQueueCall", class = "RemoteEvent" },
 	-- LevelUp(newLevel: number, glimmerReward: number)  server -> that player
 	{ name = "LevelUp", class = "RemoteEvent" },
+	-- Become Rosie (Agent S, Server.BecomeRosieService; CONTRACT section 8 "Become Rosie")
+	-- BecomeRosie(action "Get"|"Prompt"|"Activate"|"Stop", confirm?) -> Result{data = {isRosie, state, barId?,
+	--   pending, waitSeconds?}}   ("Stop" needs confirm == true)
+	{ name = "BecomeRosie", class = "RemoteFunction" },
+	-- RosieAnnounce({userId, displayName})  server -> every player (this server + other servers via MessagingService)
+	{ name = "RosieAnnounce", class = "RemoteEvent" },
+	-- RosieStatus({state "Idle"|"Waiting"|"Active", barId?, reason?, waitSeconds?})  server -> that player
+	{ name = "RosieStatus", class = "RemoteEvent" },
 }
 
 local Remotes = {}

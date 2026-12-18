@@ -21,6 +21,11 @@
 --   RosieQueueService.IsQueued(player) -> boolean;  QueueLength() -> number
 --   RosieQueueService.OnQueueProductGranted(player, kind "boost"|"front")   (MonetizationService only)
 --   RosieQueueService.HasValidBars() -> boolean
+--   Become Rosie (Agent S): RosieQueueService.Refresh() (re-broadcast + pump), BarIdleForHost(tbl) -> boolean
+--   (no match, no challenger, no pending call), HasCall(barId). A bar with tbl.hostPending (a buyer waiting to
+--   become Rosie there) gets no new calls and no rematch. A human Rosie (p.isHostPlayer) is never the bar's
+--   "human": QueueState.hosts = {[barId] = {userId, displayName}}, playing[i].hostName. A Rosie (or a buyer
+--   waiting to become one) cannot Join (err "YouAreRosie").
 -- Remotes: RosieQueue (RF, RemoteGuard), RosieQueueState (broadcast, debounced), RosieQueueCall.
 -- Player attribute QueuePos (0 = not queued). Bar model attribute NoRematch (true while the queue is non-empty).
 local Players = game:GetService("Players")
@@ -88,14 +93,36 @@ end
 local function barHuman(tbl)
 	for i = 1, Config.Table.MAX_PLAYERS do
 		local p = tbl.seats[i]
-		if p and not p.isBot and not p.left and p.player then return p end
+		if p and not p.isBot and not p.isHostPlayer and not p.left and p.player then return p end
 	end
 	return nil
 end
 
+local function hostOf(tbl)
+	for i = 1, Config.Table.MAX_PLAYERS do
+		local p = tbl.seats[i]
+		if p and p.isHostPlayer and not p.left and p.player then return p end
+	end
+	return nil
+end
+
+-- No match, nobody seated, no call pending (a human Rosie may take over now).
+function RosieQueueService.BarIdleForHost(tbl): boolean
+	return tbl ~= nil and not tbl.running and tbl.state == "Waiting" and barHuman(tbl) == nil
+		and calls[tbl.id] == nil
+end
+
+function RosieQueueService.HasCall(barId: string): boolean
+	return calls[barId] ~= nil
+end
+
+-- Set by BecomeRosieService while a ready buyer waits to become Rosie: the FIRST bar that frees up is theirs,
+-- so no bar calls a new challenger meanwhile (running matches / calls are never interrupted).
+RosieQueueService.hostArmingBlock = false
+
 local function barFree(tbl): boolean
 	return tbl.rosieBar == true and not tbl.running and tbl.state == "Waiting" and barHuman(tbl) == nil
-		and calls[tbl.id] == nil
+		and calls[tbl.id] == nil and tbl.hostPending == nil and not RosieQueueService.hostArmingBlock
 end
 
 local function avgMatchSeconds(): number
@@ -135,8 +162,16 @@ local function buildBase()
 		})
 	end
 	local playing = {}
+	local hosts = {}
 	local list = bars()
 	for _, tbl in list do
+		local host = hostOf(tbl)
+		local hostName = Config.Solo.OPPONENT_NAME
+		if host then
+			local dn = host.player.DisplayName
+			hosts[tbl.id] = { userId = host.userId, displayName = dn }
+			hostName = string.format((Config.HumanRosie and Config.HumanRosie.NAME_FORMAT) or "Rosie (%s)", dn)
+		end
 		local p = barHuman(tbl)
 		if p then
 			table.insert(playing, {
@@ -146,6 +181,7 @@ local function buildBase()
 				level = (p.player and type(p.player:GetAttribute("Level")) == "number") and p.player:GetAttribute("Level") or 1,
 				round = tbl.running and (tbl.round or 0) or 0,
 				maxRounds = tbl.maxRounds or (tbl.rules and tbl.rules.rounds) or Config.Round.ROUNDS_PER_MATCH,
+				hostName = hostName,
 			})
 		else
 			local c = calls[tbl.id]
@@ -158,11 +194,12 @@ local function buildBase()
 					level = levelOf(c.entry),
 					round = 0,
 					maxRounds = Config.Round.ROUNDS_PER_MATCH,
+					hostName = hostName,
 				})
 			end
 		end
 	end
-	return { entries = entries, playing = playing, bars = #list }
+	return { entries = entries, playing = playing, bars = #list, hosts = hosts }
 end
 
 local function personalise(base, player: Player?)
@@ -388,6 +425,10 @@ end
 
 ------------------------------------------------------------------------ join / leave
 function RosieQueueService.Join(player: Player)
+	if player:GetAttribute("IsHostRosie") == true or player:GetAttribute("HostWaiting") == true
+		or (TableService.IsHostPlayer and TableService.IsHostPlayer(player)) then
+		return result(false, "YouAreRosie")
+	end
 	if not RosieQueueService.HasValidBars() then
 		local res = TableService.JoinQueue(player, "Solo") -- private SoloBars fallback
 		if not res.ok then return res end
@@ -440,6 +481,12 @@ function RosieQueueService.Leave(player: Player)
 	markDirty()
 	task.defer(pump)
 	return result(true, nil, RosieQueueService.GetState(player))
+end
+
+-- Re-broadcast QueueState and hand out turns (Become Rosie state changed).
+function RosieQueueService.Refresh()
+	markDirty()
+	task.defer(pump)
 end
 
 local function handleRemote(player: Player, action: any)
@@ -499,7 +546,7 @@ function RosieQueueService.Start()
 		RemoteGuard.ConnectFunction(Remotes.RosieQueue, "RosieQueue", handleRemote)
 	end
 	TableService.SetRematchBlocker(function(tbl)
-		return tbl.rosieBar == true and #queue > 0
+		return tbl.rosieBar == true and (#queue > 0 or tbl.hostPending ~= nil or RosieQueueService.hostArmingBlock)
 	end)
 	Players.PlayerRemoving:Connect(function(player)
 		local i = indexOf(player)
@@ -529,7 +576,8 @@ function RosieQueueService.Start()
 					local running = tbl.running == true
 					local round = tbl.round or 0
 					local human = barHuman(tbl)
-					local who = human and human.userId or 0
+					local host = hostOf(tbl)
+					local who = (human and human.userId or 0) + (host and host.userId or 0) * 1e-3
 					if not seen then
 						barSeen[tbl.id] = { running = running, round = round, since = os.clock(), who = who }
 						changed = true

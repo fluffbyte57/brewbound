@@ -21,6 +21,10 @@
 -- Rosie queue skips (Agent S): QueueBoost / QueueFront receipts add a token to profile.queueTokens inside the
 -- same Update as the receipt id; RosieQueueService.OnQueueProductGranted then spends it if it helps.
 --
+-- Become Rosie (Agent S): the BecomeRosie receipt adds 1 to profile.rosiePending inside the same Update as the
+-- receipt id; after the save BecomeRosieService.OnPurchase(player) decides (activate now / when back in the lobby /
+-- "saved for later"). A human Rosie never gets a revive (reviveBlocker "HostNoRevive": nothing is prompted).
+--
 -- ProcessReceipt: single handler, idempotent. PurchaseId is appended to
 -- profile.processedReceipts in the SAME DataService.Update as the grant, and
 -- PurchaseGranted is returned only after the profile is saved (DataService.SaveNow
@@ -284,6 +288,7 @@ end
 ------------------------------------------------------------------------
 -- Returns nil if the player may be revived right now, else an error code.
 local function reviveBlocker(player): string?
+	if attr(player, "IsHostRosie") == true then return "HostNoRevive" end
 	if attr(player, "KnockedOut") ~= true then return "NotKnockedOut" end
 	local t = getTable(player)
 	if not t then return "NotSeated" end
@@ -661,6 +666,10 @@ local function applyGrant(profile, product)
 	if product.starterPack then
 		profile.starterPack = true
 	end
+	if product.becomeRosie then
+		-- Become Rosie token; BecomeRosieService consumes it at morph time.
+		profile.rosiePending = math.max(0, math.floor(tonumber(profile.rosiePending) or 0)) + 1
+	end
 	if product.queueToken == "boost" or product.queueToken == "front" then
 		-- Rosie-queue skip: stored as a token; RosieQueueService spends it (now if queued, else on next join).
 		local qt = type(profile.queueTokens) == "table" and profile.queueTokens or {}
@@ -750,6 +759,13 @@ function MonetizationService.ProcessReceipt(receiptInfo)
 				task.spawn(rq.OnQueueProductGranted, player, product.queueToken)
 			else
 				notify(player, "Reward", "Queue skip saved for Rosie's Bar.")
+			end
+		elseif product.becomeRosie then
+			local br = lazyServer("BecomeRosieService")
+			if br and type(br.OnPurchase) == "function" then
+				task.spawn(br.OnPurchase, player)
+			else
+				notify(player, "Reward", "Become Rosie saved! Use it from the Shop.")
 			end
 		elseif product.starterPack then
 			notify(player, "Reward", "Starter Pack unlocked: 3 revives, 1,500 Glimmer and Velvet Night hands!")

@@ -787,6 +787,45 @@ local function renderHands()
 	end
 end
 
+-- Become Rosie card (Items tab, top). State + actions live in BecomeRosieUIController.
+local function rosieUI(): any
+	local inst = script.Parent:FindFirstChild("BecomeRosieUIController")
+	if not inst then
+		return nil
+	end
+	local ok, m = pcall(require, inst)
+	return ok and type(m) == "table" and m or nil
+end
+
+local function renderBecomeRosie(order: number)
+	local rui = rosieUI()
+	local st = rui and type(rui.GetButtonState) == "function" and rui.GetButtonState() or nil
+	if not st or st.shopVisible ~= true then
+		return
+	end
+	local row = newRow(order, "🎩", "Become " .. HOST,
+		st.desc or ("Take " .. HOST .. "'s place behind the bar and play every challenger. Everyone hears about it!"))
+	row.Name = "BecomeRosie"
+	highlight(row)
+	local buy = row.Buy
+	buy.Text = st.text or ""
+	if st.owned then
+		styleBuy(buy, "owned")
+		buy.TextColor3 = C.PinkSoft
+	else
+		styleBuy(buy, st.enabled and "buy" or "disabled")
+	end
+	buy.Activated:Connect(function()
+		local now = rui.GetButtonState()
+		if now and now.enabled then
+			sfx("Click")
+			task.spawn(rui.Trigger)
+		elseif now and now.why then
+			ShopController.ShowToast(now.why, "Info")
+		end
+	end)
+end
+
 function ShopController.Render()
 	if not ui.content then
 		return
@@ -799,6 +838,7 @@ function ShopController.Render()
 			renderCatalogRow(item, i)
 		end
 	elseif currentTab == "Items" then
+		renderBecomeRosie(-3)
 		renderAdRow(-2)
 		renderStarterPack(-1)
 		for i, item in ITEMS do
@@ -1097,6 +1137,25 @@ function ShopController.Start()
 	renderTabs()
 	refreshProfile()
 	ShopController._StartOfferCard()
+	-- Become Rosie state changes (purchase, pending token, became / stopped being Rosie): refresh the card
+	task.spawn(function()
+		local rui = rosieUI()
+		if rui and rui.Changed then
+			local lastKey = ""
+			rui.Changed:Connect(function()
+				-- only when the card itself changes: a full re-render recreates the row (and can eat a click)
+				local st = rui.GetButtonState()
+				local key = tostring(st.text) .. "|" .. tostring(st.enabled) .. "|" .. tostring(st.shopVisible) .. "|" .. tostring(st.owned)
+				if key == lastKey then
+					return
+				end
+				lastKey = key
+				if ShopController.IsOpen() and currentTab == "Items" then
+					task.defer(renderContent)
+				end
+			end)
+		end
+	end)
 end
 
 ------------------------------------------------------------------------

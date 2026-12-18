@@ -37,7 +37,8 @@ function BadgeAwards.Award(player: Player?, key: string)
 end
 
 local function isHuman(p): boolean
-	return p ~= nil and not p.isBot and p.player ~= nil and typeof(p.player) == "Instance"
+	-- A human Rosie (Become Rosie, p.isHostPlayer) never earns badges.
+	return p ~= nil and not p.isBot and not p.isHostPlayer and p.player ~= nil and typeof(p.player) == "Instance"
 end
 
 function BadgeAwards.OnMatchFinished(p, standing)

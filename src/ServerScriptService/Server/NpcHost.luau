@@ -39,6 +39,14 @@
 --   Quips at a bar: Quip(tbl, cat) uses LINES["Solo"..cat] when it exists (SoloWelcome, SoloPicking...),
 --       plus Rosie's own lines RosieSuccess / RosieFail / RosieKO / RosieSkip and SoloPlayerWins /
 --       SoloRosieWins at GameOver.
+-- BECOME ROSIE (Agent S):
+--   NpcHost.PrepareBarBody(model, bar) -> CFrame   standing pose, WalkSpeed/Jump 0, AutoRotate off, no collisions,
+--       HumanoidRootPart anchored at the bar's HostMark (shared by SpawnBarHost and the human Rosie body).
+--   NpcHost.SetHostBody(tbl, body?)   body = a human Rosie's character: the bar's NPC "Host" is destroyed and every
+--       host animation (HostDrink / HostKnockout / idle / ResetPose) drives `body` (tbl.hostBody). nil = back to a
+--       fresh NPC Rosie (SpawnBarHost). HostDrink(tbl, flaskId, outcome, pickedBy?) sets PickedBy = pickedBy.
+--   Quip never goes to the human Rosie herself; tables without a host model (lobby round tables) get no quips.
+--   SpawnFlasks without a host model: flasks rise out of the table top (goal * (0, -1.5, 0)).
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local ServerStorage = game:GetService("ServerStorage")
@@ -243,15 +251,29 @@ local function loadTracks(entry)
 	end
 end
 
+-- The model that plays Rosie at this table: a human Rosie's body (Become Rosie) or the NPC "Host".
+local function hostModelOf(tbl): Model?
+	if tbl.hostBody and tbl.hostBody.Parent then return tbl.hostBody end
+	return tbl.model and tbl.model:FindFirstChild("Host") or nil
+end
+
 function NpcHost.Setup(tbl)
 	local existing = hosts[tbl]
-	if existing and (existing.model == nil or existing.model.Parent ~= nil) then
+	local want = hostModelOf(tbl)
+	if existing and existing.model == want and (want == nil or want.Parent ~= nil) then
 		NpcHost.ResetPose(tbl)
 		return existing
 	end
+	if existing then
+		-- stop the old body's pending gestures / drink coroutines
+		existing.drinkId = (existing.drinkId or 0) + 1
+		existing.gestureId = (existing.gestureId or 0) + 1
+	end
 	local entry = { model = nil, animator = nil, tracks = {} }
 	hosts[tbl] = entry
-	local model = tbl.model and tbl.model:FindFirstChild("Host")
+	local preview = tbl.model and tbl.model:FindFirstChild("PreviewFlasks")
+	if preview then preview:Destroy() end
+	local model = want
 	if not model then return entry end
 	entry.model = model
 	entry.bar = tbl.layout == "Bar"
@@ -294,8 +316,6 @@ function NpcHost.Setup(tbl)
 		entry.animator = animator
 		task.spawn(loadTracks, entry)
 	end
-	local preview = tbl.model:FindFirstChild("PreviewFlasks")
-	if preview then preview:Destroy() end
 	if entry.r6 then
 		task.spawn(NpcHost._idleLoop, tbl, entry)
 	end
@@ -400,12 +420,20 @@ function NpcHost.Quip(tbl, category: string)
 	if tbl.layout == "Bar" and NpcHost.LINES["Solo" .. tostring(category)] then
 		category = "Solo" .. category
 	end
+	local entry = hosts[tbl]
+	if not (entry and entry.model and entry.model.Parent) then
+		return -- no host at this table (lobby round tables): no quips
+	end
 	local key, text = NpcHost.PickLine(category)
 	if not key then return end
-	local entry = hosts[tbl]
-	if entry and entry.model then
-		entry.model:SetAttribute("QuipKey", key)
-		entry.model:SetAttribute("QuipText", text)
+	entry.model:SetAttribute("QuipKey", key)
+	entry.model:SetAttribute("QuipText", text)
+	-- A human Rosie never receives "her own" lines.
+	local hostPlayer = nil
+	if type(tbl.seats) == "table" then
+		for _, p in tbl.seats do
+			if p and p.isHostPlayer and p.player then hostPlayer = p.player end
+		end
 	end
 	local audience = (not tbl.silent and tbl.GetAudience) and tbl.GetAudience() or {}
 	if #audience > 0 then
@@ -413,7 +441,9 @@ function NpcHost.Quip(tbl, category: string)
 		local ev = remotes and remotes.HostQuip
 		if ev then
 			for _, plr in audience do
-				ev:FireClient(plr, tbl.id, key, text)
+				if plr ~= hostPlayer then
+					ev:FireClient(plr, tbl.id, key, text)
+				end
 			end
 		end
 	end
@@ -450,7 +480,10 @@ function NpcHost.SpawnFlasks(tbl, flasks)
 		folder.Parent = tbl.model
 	end
 	play(tbl, "Host_FlaskSlide")
-	local startAtt = spawns:FindFirstChild("HostSlideStart")
+	local hostEntryNow = hosts[tbl]
+	local hasHost = hostEntryNow ~= nil and hostEntryNow.model ~= nil and hostEntryNow.model.Parent ~= nil
+	-- No host (lobby round tables): flasks rise out of the table instead of sliding from the host's side.
+	local startAtt = (hasHost or tbl.layout == "Bar") and spawns:FindFirstChild("HostSlideStart") or nil
 	for i, f in flasks do
 		local template = models:FindFirstChild(f.modelName or "") or models:FindFirstChild(FlaskCatalog.MODEL_NAMES[1])
 		local target = spawns:FindFirstChild("Flask" .. i)
@@ -481,7 +514,12 @@ function NpcHost.SpawnFlasks(tbl, flasks)
 				if light then light.Color = glow end
 			end
 			local goal = target.WorldCFrame
-			local from = startAtt and startAtt.WorldCFrame or goal
+			local from = goal
+			if startAtt then
+				from = startAtt.WorldCFrame
+			elseif not hasHost then
+				from = goal * CFrame.new(0, -1.5, 0)
+			end
 			m:PivotTo(from)
 			m.Parent = folder
 			local delayT = (i - 1) * Config.Round.CARD_STAGGER
@@ -732,16 +770,11 @@ local function restC0(j: Motor6D): CFrame
 	return v
 end
 
--- Clone ServerStorage.HostNPC into a bar model as "Host", standing at HostMark.
-function NpcHost.SpawnBarHost(bar: Model): Model?
-	local template = ServerStorage:FindFirstChild("HostNPC")
-	if not bar or not template then return nil end
-	local old = bar:FindFirstChild("Host")
-	if old then old:Destroy() end
-	local host = template:Clone()
-	host.Name = "Host"
-	local boot = host:FindFirstChild("SeatBootstrap")
-	if boot then boot:Destroy() end
+-- Standing bar pose for a HostNPC clone (NPC Rosie or a human Rosie's body): returns the HostMark CFrame used.
+function NpcHost.PrepareBarBody(host: Model, bar: Model): CFrame
+	for _, d in host:GetDescendants() do
+		if d:IsA("BaseScript") then d:Destroy() end -- SeatBootstrap (and any stray script)
+	end
 	local torso = host:FindFirstChild("Torso")
 	if torso then
 		for name, rot in STAND_POSE do
@@ -759,6 +792,8 @@ function NpcHost.SpawnBarHost(bar: Model): Model?
 	local hum = host:FindFirstChildOfClass("Humanoid")
 	if hum then
 		hum.WalkSpeed = 0
+		hum.JumpPower = 0
+		hum.JumpHeight = 0
 		hum.AutoRotate = false
 		hum.RequiresNeck = false
 		hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
@@ -791,6 +826,18 @@ function NpcHost.SpawnBarHost(bar: Model): Model?
 	end
 	host:PivotTo(cf)
 	host:SetAttribute("Standing", true)
+	return cf
+end
+
+-- Clone ServerStorage.HostNPC into a bar model as "Host", standing at HostMark.
+function NpcHost.SpawnBarHost(bar: Model): Model?
+	local template = ServerStorage:FindFirstChild("HostNPC")
+	if not bar or not template then return nil end
+	local old = bar:FindFirstChild("Host")
+	if old then old:Destroy() end
+	local host = template:Clone()
+	host.Name = "Host"
+	NpcHost.PrepareBarBody(host, bar)
 	host.Parent = bar
 	return host
 end
@@ -977,7 +1024,7 @@ local function react(entry, outcome: string, alive)
 end
 
 -- Rosie drinks flask `flaskId` (see header). outcome: "success" | "fail" | "ko" | "skip".
-function NpcHost.HostDrink(tbl, flaskId: number?, outcome: string)
+function NpcHost.HostDrink(tbl, flaskId: number?, outcome: string, pickedBy: number?)
 	local entry = hostEntry(tbl)
 	if not entry or entry.ko then return end
 	entry.drinkId = (entry.drinkId or 0) + 1
@@ -999,7 +1046,7 @@ function NpcHost.HostDrink(tbl, flaskId: number?, outcome: string)
 	end
 	local folder = tbl.model and tbl.model:FindFirstChild("LiveFlasks")
 	local src = folder and folder:FindFirstChild("Flask" .. flaskId)
-	if src then src:SetAttribute("PickedBy", (Config.Solo and Config.Solo.OPPONENT_USER_ID) or -2) end
+	if src then src:SetAttribute("PickedBy", pickedBy or (Config.Solo and Config.Solo.OPPONENT_USER_ID) or -2) end
 	local t0 = os.clock()
 	task.spawn(function()
 		-- 1. Reach toward the picked flask, glance down at it.
@@ -1113,6 +1160,27 @@ function NpcHost.HostKnockout(tbl)
 	if not entry or entry.ko then return end
 	entry.drinkId = (entry.drinkId or 0) + 1
 	slump(entry)
+end
+
+-- Become Rosie: `body` (a human Rosie's character, standing at HostMark via PrepareBarBody) replaces the bar's
+-- NPC Rosie; nil puts a fresh NPC Rosie back. Returns the new host entry.
+function NpcHost.SetHostBody(tbl, body: Model?)
+	local old = hosts[tbl]
+	if old then
+		old.drinkId = (old.drinkId or 0) + 1
+		old.gestureId = (old.gestureId or 0) + 1
+		if old.model then dropHeld(old) end
+	end
+	hosts[tbl] = nil
+	if body then
+		tbl.hostBody = body
+		local npc = tbl.model and tbl.model:FindFirstChild("Host")
+		if npc then npc:Destroy() end
+	else
+		tbl.hostBody = nil
+		if tbl.model then NpcHost.SpawnBarHost(tbl.model) end
+	end
+	return NpcHost.Setup(tbl)
 end
 
 function NpcHost.Teardown(tbl)

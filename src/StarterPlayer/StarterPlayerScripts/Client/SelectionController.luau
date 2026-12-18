@@ -272,14 +272,23 @@ function SelectionController.SelectFlask(i: number): boolean
 	return true
 end
 
+-- Flask slots are numbered from the challenger's left. Seen from Rosie's side of a bar (Seat2, e.g. the
+-- human "Become Rosie" player) that order is mirrored, so A/D must walk the ids backwards.
+local function mirrored(): boolean
+	if not player or player:GetAttribute("SeatIndex") ~= 2 then return false end
+	if player:GetAttribute("IsHostRosie") == true then return true end
+	local Cam = mod("CameraController")
+	return Cam ~= nil and Cam.GetLayout ~= nil and Cam.GetLayout() == "Bar"
+end
+
 function SelectionController.SelectNext()
 	if not active then return end
-	SelectionController.SelectFlask(SelectionController.Cycle(selected, 1))
+	SelectionController.SelectFlask(SelectionController.Cycle(selected, mirrored() and -1 or 1))
 end
 
 function SelectionController.SelectPrev()
 	if not active then return end
-	SelectionController.SelectFlask(SelectionController.Cycle(selected, -1))
+	SelectionController.SelectFlask(SelectionController.Cycle(selected, mirrored() and 1 or -1))
 end
 
 function SelectionController.Confirm(i: number?): boolean

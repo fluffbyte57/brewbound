@@ -9,8 +9,11 @@
 --   CreatePrivateTable(opts)   -> {code, tableId}; custom rules only with the VipLab pass
 --   JoinByCode(code)           -> {tableId}
 -- SINGLE_PLACE = true : routes into Workspace.Tables via TableService (JoinQueue / SeatPlayer /
---   ReserveTable / ReleaseTable / CreateTable). Up to Config.Queue.TABLES_PER_MATCH_SERVER tables;
---   extra tables are cloned 120 studs east of Table1 each with a stone floor.
+--   ReserveTable / ReleaseTable / CreateTable). The lobby has Config.Queue.LOBBY_TABLES (3) Quick Play round
+--   tables; when they are all taken, Quick Play / Ranked / Bots / Private spill to extra off-lobby tables (up to
+--   Config.Queue.TABLES_PER_MATCH_SERVER tables in total), each with a clone of Workspace.Room, placed at
+--   x = Table1.X + EXTRA_X0 + EXTRA_SPACING*(k-1) so clones never overlap the lobby or each other.
+--   A Become Rosie player (IsHostRosie / HostWaiting) is refused everywhere with err "YouAreRosie".
 -- SINGLE_PLACE = false: groups (parties kept together) are teleported with ONE TeleportAsync call
 --   to Config.PlaceIds.Match with TeleportOptions.ReservedServerId = GUID and teleport data
 --   {mode, rules, code}. Private codes map to a ReservedServerId in MemoryStore "BB_PrivateCodes".
@@ -39,7 +42,9 @@ local RemoteGuard: any = nil
 local Remotes: any = nil
 
 local MAX_TABLES = Config.Queue.TABLES_PER_MATCH_SERVER
-local EXTRA_TABLE_SPACING = 120
+local LOBBY_TABLES = Config.Queue.LOBBY_TABLES or 3
+local EXTRA_X0 = Config.Queue.EXTRA_X0 or 320
+local EXTRA_TABLE_SPACING = Config.Queue.EXTRA_SPACING or 240
 local LEADERBOARD_REFRESH = 60
 
 local codes: { [string]: string } = {} -- code -> tableId (single place)
@@ -110,7 +115,8 @@ local function createExtraTable()
 	local folder = workspace:FindFirstChild("Tables")
 	local first = folder and folder:FindFirstChild("Table1")
 	local base = (first and first:IsA("Model")) and first:GetPivot() or CFrame.new()
-	local cf = base + Vector3.new(EXTRA_TABLE_SPACING * count, 0, 0)
+	local k = math.max(1, count - LOBBY_TABLES + 1) -- 1st, 2nd... extra table
+	local cf = base + Vector3.new(EXTRA_X0 + EXTRA_TABLE_SPACING * (k - 1), 0, 0)
 	local tbl = TableService.CreateTable(cf)
 	-- Decor: clone the whole study (Workspace.Room incl. AlchemistStudy) around the extra table.
 	local room = workspace:FindFirstChild("Room")
@@ -378,7 +384,15 @@ local function inRunningMatch(player: Player): boolean
 	return tbl ~= nil and tbl.running == true and p ~= nil and not p.left
 end
 
+local function isRosie(player: Player): boolean
+	return player:GetAttribute("IsHostRosie") == true or player:GetAttribute("HostWaiting") == true
+		or (TableService and type(TableService.IsHostPlayer) == "function" and TableService.IsHostPlayer(player))
+end
+
 local function handleJoinQueue(player: Player, mode: any)
+	if isRosie(player) then
+		return result(false, "YouAreRosie")
+	end
 	if type(mode) ~= "string" or not table.find(Config.Queue.MODES, mode) then
 		return result(false, "BadMode")
 	end
@@ -452,6 +466,9 @@ local function sanitizeRules(player: Player, opts: any)
 end
 
 local function handleCreatePrivate(player: Player, opts: any)
+	if isRosie(player) then
+		return result(false, "YouAreRosie")
+	end
 	if opts ~= nil and type(opts) ~= "table" then
 		return result(false, "BadOptions")
 	end
@@ -502,6 +519,9 @@ local function handleCreatePrivate(player: Player, opts: any)
 end
 
 local function handleJoinByCode(player: Player, raw: any)
+	if isRosie(player) then
+		return result(false, "YouAreRosie")
+	end
 	local code = validCode(raw)
 	if not code then
 		return result(false, "BadCode")

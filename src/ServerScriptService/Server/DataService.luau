@@ -204,6 +204,8 @@ local function defaultProfile()
 		-- Agent S: player XP (level = Config.LevelFromXP(xp)) and unused paid Rosie-queue skips.
 		xp = 0,
 		queueTokens = { boost = 0, front = 0 },
+		-- Agent S: unused "Become Rosie" purchases (Server.BecomeRosieService spends one per morph).
+		rosiePending = 0,
 	}
 end
 DataService.DefaultProfile = defaultProfile
@@ -388,6 +390,7 @@ function DataService.BuildView(player)
 			return { level = lv, xp = p.xp or 0, into = into, need = need }
 		end)(),
 		queueTokens = deepCopy(p.queueTokens),
+		rosie = { pending = math.max(0, math.floor(tonumber(p.rosiePending) or 0)) },
 		monetization = (function()
 			if mon and type(mon.GetViewExtras) == "function" then
 				local ok, res = pcall(mon.GetViewExtras, player, p)

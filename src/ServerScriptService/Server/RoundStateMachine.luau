@@ -8,6 +8,13 @@
 --   RoundStateMachine.LeftNeighbour(tbl, p) -> participant?
 --   RoundStateMachine.FlasksFor(tbl, p) -> {Types.FlaskInfo}   (per-player payload)
 --   RoundStateMachine._setClock(fn)   tests only (edit mode has no advancing time())
+--   RoundStateMachine.BotTakeover(tbl, p)   p was just converted from a human Rosie to NPC Rosie mid-match:
+--       if it is Picking and p has not picked, BotBrain decides within the round (no stall, no double pick).
+--   RoundStateMachine.SetHostAfkHandler(fn(player))   called when a human Rosie (p.isHostPlayer) reaches
+--       Config.HumanRosie.AFK_TIMEOUT_STREAK consecutive timed-out picks (BecomeRosieService resets her).
+-- Human Rosie (Become Rosie, p.isHostPlayer): a real participant in seat 2 but never counted as a "human" for
+--   abort / rematch votes / rewards (no Glimmer, XP, stats, badges, ranked); her drink animates her body
+--   (NpcHost.HostDrink with PickedBy = her userId). TableState seats carry isHost (NPC or human Rosie).
 --
 -- tbl fields used: id, model?, mode, rules{rounds, specials}, seats[1..6], state, round,
 --   firstSeat, rng, flasks, timeScale (1), silent (tests), allowBotsOnly (tests),
@@ -87,9 +94,19 @@ end
 local function humansPresent(tbl): number
 	local n = 0
 	for _, p in participants(tbl) do
-		if not p.isBot and not p.left then n += 1 end
+		if not p.isBot and not p.isHostPlayer and not p.left then n += 1 end
 	end
 	return n
+end
+
+-- "Human" for votes / rewards = a real challenger (a human Rosie is excluded).
+local function isChallenger(p): boolean
+	return not p.isBot and not p.isHostPlayer
+end
+
+local hostAfkHandler = nil
+function RoundStateMachine.SetHostAfkHandler(fn)
+	hostAfkHandler = fn
 end
 
 local function seatsInfo(tbl)
@@ -102,6 +119,7 @@ local function seatsInfo(tbl)
 				isBot = p.isBot,
 				personality = p.personality,
 				displayName = p.displayName,
+				isHost = GaugeService.IsHostSeat(p),
 			})
 		end
 	end
@@ -228,7 +246,7 @@ function RoundStateMachine.BuildStandings(tbl)
 	for place, row in rows do
 		local p = row.p
 		local glimmer = 0
-		if not p.isBot then
+		if isChallenger(p) then
 			glimmer = G.JOIN_MATCH + math.floor(row.final / G.POINTS_PER_GLIMMER) + (G.PLACE_BONUS[place] or 0)
 			if tbl.mode == "Solo" or tbl.mode == "Bots" then
 				glimmer = math.floor(glimmer * G.SOLO_MULT)
@@ -241,6 +259,7 @@ function RoundStateMachine.BuildStandings(tbl)
 			place = place,
 			knockedOut = p.knockedOut,
 			glimmerEarned = glimmer,
+			isHost = GaugeService.IsHostSeat(p) or nil,
 		})
 	end
 	return standings
@@ -260,6 +279,7 @@ function RoundStateMachine.HandleChoose(player, flaskId)
 	if not ok then return false, err end
 	p.pick = flaskId
 	p.hasPicked = true
+	p.timeoutStreak = 0
 	GaugeService.Sync(p)
 	return true
 end
@@ -270,6 +290,7 @@ function RoundStateMachine.HandleSkip(player, arg)
 	if not ok then return false, err end
 	p.pick = 0
 	p.hasPicked = true
+	p.timeoutStreak = 0
 	GaugeService.Sync(p)
 	return true
 end
@@ -291,7 +312,7 @@ end
 -- Spectator cheer: KO'd participant gives a living one +CHEER_TIMER_BONUS on their pick timer.
 function RoundStateMachine.HandleCheer(player, targetUserId)
 	local tbl, p = lookup(player)
-	if not tbl or not p or not p.knockedOut or p.left then return false, "NotSpectating" end
+	if not tbl or not p or not p.knockedOut or p.left or p.isHostPlayer then return false, "NotSpectating" end
 	if tbl.state ~= "Picking" then return false, "WrongPhase" end
 	if type(targetUserId) ~= "number" then return false, "BadArgs" end
 	if p.cheersThisRound and p.cheersThisRound >= Config.Spectate.CHEERS_PER_ROUND then return false, "NoCheers" end
@@ -443,17 +464,49 @@ local function runPicking(tbl)
 			p.hasPicked = true
 			p.timedOut = true
 			GaugeService.Sync(p)
+			if p.isHostPlayer and p.player then
+				-- Human Rosie AFK guard: N timed-out picks in a row -> NPC Rosie takes over.
+				p.timeoutStreak = (p.timeoutStreak or 0) + 1
+				local limit = (Config.HumanRosie and Config.HumanRosie.AFK_TIMEOUT_STREAK) or 3
+				if p.timeoutStreak >= limit and hostAfkHandler then
+					task.spawn(hostAfkHandler, p.player)
+				end
+			end
 		end
 	end
+end
+
+-- A human Rosie was just turned back into NPC Rosie mid-match (Become Rosie reset): if her pick is still open,
+-- let BotBrain choose within this Picking phase. Never picks twice (hasPicked / phase checks).
+function RoundStateMachine.BotTakeover(tbl, p)
+	if not tbl or not p or not p.isBot then return end
+	if tbl.state ~= "Picking" or p.hasPicked or p.knockedOut or p.left or not tbl.flasks then return end
+	local remaining = math.max(0, (tbl.phaseEnd or now()) - now())
+	local delayS = math.clamp(remaining * 0.4, 0.3, 2)
+	local flasks = tbl.flasks
+	task.delay(delayS, function()
+		if tbl.state ~= "Picking" or tbl.flasks ~= flasks or p.hasPicked or p.knockedOut or p.left or not p.isBot then
+			return
+		end
+		local id, steady = BotBrain.Decide(p, tbl.flasks, RoundStateMachine.LeftNeighbour(tbl, p), tbl.rng)
+		if steady and p.steadyLeft > 0 and id > 0 then
+			p.steadyFlask = id
+			p.steadyLeft -= 1
+		end
+		p.pick = id
+		p.hasPicked = true
+		GaugeService.Sync(p)
+	end)
 end
 
 -- Solo bar: Rosie's drink animation / the human's flask leaving the counter, and rival quips.
 local function barDrinkFx(tbl, p, pick, flask, success, res)
 	if not tbl.model then return end
 	local reactAt = Config.Solo.HOST_DRINK_REACT_AT
-	if p.isBot then
+	if GaugeService.IsHostSeat(p) then
+		-- Rosie drinks (NPC, or a human Rosie's body: PickedBy = her userId).
 		local outcome = res.knockedOut and "ko" or (success and "success" or "fail")
-		pcall(NpcHost.HostDrink, tbl, pick, outcome)
+		pcall(NpcHost.HostDrink, tbl, pick, outcome, p.userId)
 		local cat
 		if res.knockedOut then
 			cat = "RosieKO"
@@ -496,8 +549,8 @@ local function resolveDrinker(tbl, p)
 	if pick == 0 and p.skipsLeft > 0 then
 		local res = GaugeService.ApplySkip(p)
 		fireAll(tbl, "DrinkResult", tbl.id, p.userId, 0, true, 0, res.gauge, res.cap, false, nil)
-		if bar and p.isBot then
-			pcall(NpcHost.HostDrink, tbl, 0, "skip")
+		if bar and GaugeService.IsHostSeat(p) then
+			pcall(NpcHost.HostDrink, tbl, 0, "skip", p.userId)
 			quip(tbl, "RosieSkip", 0.8)
 		else
 			quip(tbl, "Skip", QUIP_CHANCE)
@@ -601,7 +654,7 @@ local function awardAndRecord(tbl, standings)
 	local Levels = lazy("LevelService")
 	local matchPlayers = {}
 	for _, q in participants(tbl) do
-		if q.player and not q.isBot and not q.left then table.insert(matchPlayers, q.player) end
+		if q.player and isChallenger(q) and not q.left then table.insert(matchPlayers, q.player) end
 	end
 	for _, s in standings do
 		local p
@@ -609,7 +662,7 @@ local function awardAndRecord(tbl, standings)
 			if q.userId == s.userId then p = q end
 		end
 		local player = p and p.player
-		if s.userId > 0 and player and typeof(player) == "Instance" and player.Parent and not p.isBot then
+		if s.userId > 0 and player and typeof(player) == "Instance" and player.Parent and isChallenger(p) then
 			-- Agent B computes Glimmer (Solo x0.5, GlimmerX2 pass, party friend bonus) and grants it.
 			if Currency and type(Currency.AwardMatch) == "function" then
 				local ok, granted = pcall(Currency.AwardMatch, player, {
@@ -644,7 +697,11 @@ local function awardAndRecord(tbl, standings)
 	if tbl.mode == "Ranked" and Data and type(Data.ApplyRankedMatch) == "function" then
 		local humansOnly = {}
 		for _, s in standings do
-			if s.userId > 0 then table.insert(humansOnly, s) end
+			local sp = nil
+			for _, q in participants(tbl) do
+				if q.userId == s.userId then sp = q end
+			end
+			if s.userId > 0 and not (sp and sp.isHostPlayer) then table.insert(humansOnly, s) end
 		end
 		if #humansOnly >= 2 then
 			local ok, err = pcall(Data.ApplyRankedMatch, humansOnly)
@@ -733,7 +790,8 @@ function RoundStateMachine.RunMatch(tbl)
 	end
 	if tbl.layout == "Bar" and standings[1] then
 		local top = standings[1]
-		if (top.userId or 0) > 0 then
+		local topIsHost = top.isHost == true or (top.userId or 0) <= 0
+		if not topIsHost then
 			quip(tbl, "SoloPlayerWins")
 		else
 			quip(tbl, top.knockedOut and "SoloRosieWinsKO" or "SoloRosieWins")
@@ -744,7 +802,7 @@ function RoundStateMachine.RunMatch(tbl)
 	if not tbl.aborted then
 		waitPhase(tbl, function()
 			for _, p in participants(tbl) do
-				if not p.isBot and not p.left and tbl.rematchVotes[p.userId] == nil then
+				if isChallenger(p) and not p.left and tbl.rematchVotes[p.userId] == nil then
 					return false
 				end
 			end
@@ -755,7 +813,7 @@ function RoundStateMachine.RunMatch(tbl)
 	-- Rematch: yes-voters stay if yes >= no and at least one yes.
 	local yes, no, stayers = 0, 0, {}
 	for _, p in participants(tbl) do
-		if not p.isBot and not p.left then
+		if isChallenger(p) and not p.left then
 			local v = tbl.rematchVotes[p.userId]
 			if v == true then
 				yes += 1

@@ -13,6 +13,8 @@
 -- INTERNAL API (TableService / RoundStateMachine)
 --   NewParticipant(opts) / SetupForMatch(p, mode) / Sync(p) / ApplyDrink(p, flask, success, rng, left)
 --   ApplySkip(p) / Decay(p) / FinalPoints(p) / Register(player, p) / Unregister(player)
+--   IsHostSeat(p) -> boolean   Rosie's seat: NPC Rosie (p.isHostBot) or a human Rosie (p.isHostPlayer,
+--       Become Rosie). Human Rosie: base stats only (no upgrades/passes), no revives, gauge mirrored to the seat.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
@@ -96,6 +98,10 @@ function GaugeService.NewParticipant(opts)
 	}
 end
 
+function GaugeService.IsHostSeat(p): boolean
+	return p ~= nil and (p.isHostBot == true or p.isHostPlayer == true)
+end
+
 -- Stats for a match. Ranked => fixed Config.Ranked; else UpgradeService (if implemented).
 function GaugeService.SetupForMatch(p, mode: string)
 	p.gauge, p.points, p.knockedOut, p.left = 0, 0, false, false
@@ -113,7 +119,7 @@ function GaugeService.SetupForMatch(p, mode: string)
 		p.cap = Config.Gauge.BASE_CAP
 		p.resistance = Config.Gauge.BASE_RESISTANCE
 		p.steadyLeft = Config.Upgrades.steady[0]
-		if p.player and not p.isBot then
+		if p.player and not p.isBot and not p.isHostPlayer then
 			local us = lazy("UpgradeService")
 			if us and type(us.GetEffectiveStats) == "function" then
 				local ok, stats = pcall(us.GetEffectiveStats, p.player, mode)
@@ -144,7 +150,7 @@ function GaugeService.Sync(p)
 	if p.player and typeof(p.player) == "Instance" and p.player.Parent then
 		setAttrs(p.player, p)
 	end
-	if p.isBot and p.seatInstance then
+	if (p.isBot or p.isHostPlayer) and p.seatInstance then
 		setAttrs(p.seatInstance, p)
 		p.seatInstance:SetAttribute("BotName", p.displayName)
 	end
@@ -263,6 +269,7 @@ local LIVE = { Intro = true, Reveal = true, Picking = true, DrinkReveal = true, 
 function GaugeService.CanRevive(player): (boolean, string?)
 	local p = byPlayer[player]
 	if not p then return false, "NotSeated" end
+	if p.isHostPlayer then return false, "HostNoRevive" end
 	if not p.knockedOut then return false, "NotKnockedOut" end
 	if p.left then return false, "LeftTable" end
 	local tbl = p.tbl

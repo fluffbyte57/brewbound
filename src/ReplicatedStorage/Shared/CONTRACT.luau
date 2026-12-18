@@ -340,6 +340,45 @@
      Ranked gate: Config.IsRankedUnlocked(x) = Config.PlayerLevel(x) >= Config.Ranked.MIN_LEVEL (5) (no longer
      upgrade levels; Config.LevelFromUpgrades kept for other uses). TableService.RankedAllowed uses profile.xp.
    Dev hooks (Studio): BrewDevHook Invoke("RQ", ...), Invoke("XP", ...) (see Server.DevHooks header).
+ Become Rosie + lobby rework (Agent S server; supersedes anything above where it conflicts):
+   Lobby: Workspace.Tables.Table1..3 are the Quick Play / Ranked round tables (Config.Queue.LOBBY_TABLES = 3), no
+     Host NPC (Config.RoundTables.HOST_NPC = false: no quips, flasks rise out of the table, HostSeat unused). When
+     they are all taken, Quick Play / Ranked / Bots / Private spill to extra off-lobby tables + Room clones at
+     x = Table1.X + Config.Queue.EXTRA_X0 + EXTRA_SPACING*(k-1) (max TABLES_PER_MATCH_SERVER = 8 tables), so a
+     join never fails just because the lobby is full ("TablesBusy" only when all 8 are busy).
+   Product: Config.Products.BecomeRosie {id 3747649366, price 499, becomeRosie}. Config.HumanRosie {ENABLED,
+     PREFERRED_BAR "RosieBar1", ANNOUNCE_TOPIC "BB_RosieAnnounce", ANNOUNCE_MIN_INTERVAL 5, ANNOUNCE_MAX_AGE 300,
+     BANNER_SECONDS 5, AFK_TIMEOUT_STREAK 3, IDLE_RESET_SECONDS 900, ARM_WAIT_MAX 420, REMORPH_MAX 3,
+     NAME_FORMAT "Rosie (%s)", NAME_MAX 40}.
+   Purchase: the client never prompts itself: BecomeRosie:InvokeServer("Prompt") (lobby only, live character,
+     not already Rosie/waiting; a player who already owns an unused token is activated instead of charged).
+     ProcessReceipt adds profile.rosiePending += 1 in the receipt transaction (ProfileView.rosie = {pending});
+     a purchase prompted this session activates at once (or when back in the lobby); a token found otherwise is
+     used with BecomeRosie("Activate") (Shop "Use now"). The token is spent only when the morph happens.
+   One human Rosie per server; latest buyer wins (Active Rosie displaced; a waiting one cancelled, token kept).
+     Bar: RosieBar1, or RosieBar2 if Bar1 is busy and Bar2 idle. A running call/match is never interrupted:
+     the buyer waits (state "Waiting", tbl.hostPending: no new calls, no rematch at that bar) up to ARM_WAIT_MAX.
+   Human Rosie: Player.Character = an R6 Rosie body (HostNPC clone, anchored at HostMark, nametag "Rosie (Name)"),
+     participant in Seat2 (p.isHostPlayer, userId = her UserId, displayName "Rosie"), Player attributes
+     TableId = bar id, SeatIndex = 2, IsHostRosie = true. Picks like a normal player (Steady 0, Skips 2, base
+     cap 100 / resistance 1.5, no upgrades/passes/revives); NO Glimmer/XP/stats/badges/leaderboard. Seat2
+     attributes mirror her gauge (IsHost = true on Rosie's seat for NPC and human). TableState seats[i].isHost,
+     MatchStanding.isHost. She gets no HostQuip lines. Cannot JoinQueue / RosieQueue Join / CreatePrivateTable /
+     JoinByCode / SeatPlayer / LeaveTable (err "YouAreRosie"; LeaveTable also toasts).
+   Resets: "stop" (BecomeRosie("Stop", true) only), "left", "displaced", "afk" (3 timed-out picks in a row),
+     "idle" (no challenger for 900 s with an empty queue: token refunded), "died" (> 3 respawns), "failed"
+     (refunded), "timeout" (waited > 420 s, token kept). Mid-match NPC Rosie takes the seat in place (match goes
+     on); the player respawns with their own avatar at the lobby spawn (LoadCharacterAsync: keep ResetOnSpawn=false).
+   Remotes: BecomeRosie(action "Get"|"Prompt"|"Activate"|"Stop", confirm?) -> Result{data = {isRosie, state
+     "Idle"|"Waiting"|"Active", barId?, pending, waitSeconds?}} (errors: NoBars, InMatch, NotReady, NotLoaded,
+     NoToken, AlreadyRosie, AlreadyWaiting, NeedConfirm, NotRosie, PromptFailed); RosieAnnounce({userId,
+     displayName}) to every player of every server (MessagingService, best effort; this server fires at once);
+     RosieStatus({state, barId?, reason?, waitSeconds?}) to that player.
+   Attributes: Player IsHostRosie (bool), HostWaiting (bool), RosiePending (number); bar model HostUserId (0 none),
+     HostName ("" none); Workspace HumanRosieUserId (0 none). The human Rosie's body is Workspace.<PlayerName>
+     (attribute HumanRosie = true); the bar has no "Host" child while she plays.
+   QueueState gains hosts = {[barId] = {userId, displayName}} and playing[i].hostName.
+   Dev hooks (Studio): BrewDevHook Invoke("BR", ...) (see Server.DevHooks header).
 =====================================================================================
 ]]
 return {}

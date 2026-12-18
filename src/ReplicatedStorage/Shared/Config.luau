@@ -213,8 +213,35 @@ Config.Queue = {
 	MODES = { "Casual", "Ranked", "Solo", "Private", "Bots" },
 	PRIVATE_CODE_LENGTH = 5,
 	PRIVATE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789",
-	LOBBY_TABLES = 6,
-	TABLES_PER_MATCH_SERVER = 4,
+	LOBBY_TABLES = 3, -- Workspace.Tables.Table1..3 = the lobby's Quick Play / Ranked round tables
+	-- Max round tables in total. When the 3 lobby tables are taken, Bots / Private / Quick Play / Ranked spill
+	-- to extra off-lobby tables (LobbyQueue clones Room + table at x = Table1 + EXTRA_X0 + EXTRA_SPACING*(k-1)).
+	TABLES_PER_MATCH_SERVER = 8,
+	EXTRA_X0 = 320, -- first extra table (and its Room clone, ~164 wide) is well east of the lobby (x <= 80)
+	EXTRA_SPACING = 240, -- >= Room width + margin: clones never overlap each other
+}
+
+-- Lobby round tables have no host NPC (TableService.CreateTable no longer clones HostNPC; NpcHost / quips
+-- handle a table without a Host).
+Config.RoundTables = {
+	HOST_NPC = false,
+}
+
+-- "Become Rosie" (Products.BecomeRosie, 499 R$): a player replaces NPC Rosie at one lobby bar
+-- (Server.BecomeRosieService; CONTRACT section 8 "Become Rosie").
+Config.HumanRosie = {
+	ENABLED = true,
+	PREFERRED_BAR = "RosieBar1",
+	ANNOUNCE_TOPIC = "BB_RosieAnnounce", -- MessagingService topic (all servers)
+	ANNOUNCE_MIN_INTERVAL = 5, -- seconds between this server's publishes
+	ANNOUNCE_MAX_AGE = 300, -- drop announcements older than this (seconds)
+	BANNER_SECONDS = 5,
+	AFK_TIMEOUT_STREAK = 3, -- consecutive timed-out picks -> back to NPC Rosie (no refund)
+	IDLE_RESET_SECONDS = 900, -- no challenger for this long (empty queue) -> reset + token refund
+	ARM_WAIT_MAX = 420, -- max wait for the bar's current match before the activation is cancelled
+	REMORPH_MAX = 3, -- character respawns re-morphed per session before Reset("died")
+	NAME_FORMAT = "Rosie (%s)",
+	NAME_MAX = 40,
 }
 
 -- Rosie's Bar in the lobby (Workspace.RosieBars.Bar1..BarN, TableId "RosieBar<n>"): one server-wide,
@@ -386,6 +413,9 @@ Config.Products = {
 	-- next join. Front-buyers are ordered by purchase time and never passed by a later Boost.
 	QueueBoost = { id = 3747558037, price = 25, spots = 3, queueToken = "boost" },
 	QueueFront = { id = 3747558085, price = 75, queueToken = "front" },
+	-- Become Rosie (Agent S): stored as profile.rosiePending (+1, same transaction as the receipt id);
+	-- Server.BecomeRosieService spends it when the morph happens.
+	BecomeRosie = { id = 3747649366, price = 499, becomeRosie = true },
 }
 
 -- Rewarded video ads (AdService). Reward = the existing Revive developer product; the grant happens in

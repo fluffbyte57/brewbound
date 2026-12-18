@@ -104,6 +104,14 @@ local function rebuild()
 	local seats = type(info) == "table" and info.seats or nil
 	if type(info) == "table" and type(info.round) == "number" then currentRound = info.round end
 	targets = SpectateController.BuildTargets(seats, player and player.UserId, seatAlive)
+	-- round tables have no host any more: drop the "Professor's view" target there (bars keep it)
+	local t = Cam and Cam.GetTableModel()
+	local hasHost = t ~= nil and (t:GetAttribute("Layout") == "Bar" or t:FindFirstChild("Host") ~= nil)
+	if not hasHost then
+		for i = #targets, 1, -1 do
+			if targets[i].kind == "host" then table.remove(targets, i) end
+		end
+	end
 end
 
 local function sameTarget(a, b): boolean
@@ -131,7 +139,12 @@ local function view(t)
 		elseif t.kind == "overview" then
 			cf = Cam.GetCamPointCFrame("Overview")
 		else
-			cf = Cam.GetCamPointCFrame("Host")
+			-- host view only where a host stands (bar / table with a Host model); else the overview
+			local tm = Cam.GetTableModel()
+			if tm and (tm:GetAttribute("Layout") == "Bar" or tm:FindFirstChild("Host")) then
+				cf = Cam.GetCamPointCFrame("Host")
+			end
+			cf = cf or Cam.GetCamPointCFrame("Overview")
 		end
 		if cf then Cam.SetHome(cf, t.displayName) end
 	end
@@ -190,6 +203,8 @@ function SpectateController.Begin()
 	if active then return end
 	local tid = player and player:GetAttribute("TableId")
 	if type(tid) ~= "string" or tid == "" then return end
+	-- Become Rosie: a knocked-out human Rosie stays behind her counter (no spectate)
+	if player and player:GetAttribute("IsHostRosie") == true then return end
 	active = true
 	if context then context.Enabled = true end
 	rebuild()

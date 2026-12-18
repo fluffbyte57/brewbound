@@ -136,11 +136,45 @@ local function opponents()
 	return list
 end
 
+local function isHostRosie(): boolean
+	return player:GetAttribute("IsHostRosie") == true
+end
+
+-- Host seat = Rosie (NPC or a "Become Rosie" player). Server flags it with seats[i].isHost; older
+-- servers: the bot at a bar. Round tables never have a host, so their bots keep their own names.
+local function isHostSeat(seat): boolean
+	if type(seat) ~= "table" then return false end
+	if seat.isHost ~= nil then return seat.isHost == true end
+	return (seat.isBot == true or (seat.userId or 0) < 0) and S.layout == "Bar"
+end
+
+local function isHostUser(uid: number?): boolean
+	if type(uid) ~= "number" then return false end
+	for _, s in S.seats do
+		if s.userId == uid then return isHostSeat(s) end
+	end
+	return uid < 0 and S.layout == "Bar"
+end
+
 local function seatName(seat): string
-	if (seat.isBot or (seat.userId or 0) < 0) and (S.mode == "Solo" or S.layout == "Bar") then
+	if isHostSeat(seat) then
+		local plr = (seat.userId or 0) > 0 and Players:GetPlayerByUserId(seat.userId) or nil
+		if plr then
+			local hr = (Config :: any).HumanRosie
+			local fmt = type(hr) == "table" and type(hr.NAME_FORMAT) == "string" and hr.NAME_FORMAT or "Rosie (%s)"
+			return string.format(fmt, plr.DisplayName)
+		end
 		return Theme.HOST_NAME
 	end
 	return tostring(seat.displayName or U.DisplayNameFor(seat.userId or 0, S.seats))
+end
+
+-- The human Rosie between matches: no challenger at her bar (or the last match is over and the table
+-- went back to Waiting). The strip then shows a clean "waiting" state instead of the old round/points.
+local function rosieIdle(): boolean
+	if not isHostRosie() then return false end
+	if #opponents() == 0 then return true end
+	return S.state == "Waiting"
 end
 
 local function isVersus(): boolean
@@ -600,11 +634,19 @@ local function refreshMine(force: boolean?)
 	local g = tonumber(player:GetAttribute("Gauge")) or 0
 	shownGauge = g
 	local pts, cap = player:GetAttribute("Points"), player:GetAttribute("GaugeCap")
+	if rosieIdle() then
+		-- last match's numbers are stale while Rosie waits for the next challenger
+		pts, g = 0, 0
+		shownGauge = 0
+	end
 	setSide(ui.me, pts, g, cap)
 	setSide(ui.meMulti, pts, g, cap)
 	-- Lab Pass subscribers get a small pink LAB tag (attribute set by MonetizationService)
 	local you = player:GetAttribute("LabPass") == true
 		and ('You  <font color="' .. hex(C.Pink) .. '" size="12">LAB</font>') or "You"
+	if isHostRosie() then
+		you = 'You  <font color="' .. hex(C.Pink) .. '" size="12">' .. Theme.HOST_NAME:upper() .. '</font>'
+	end
 	-- player XP level (attribute "Level" from the server level system)
 	local lvl = tonumber(player:GetAttribute("Level"))
 	if lvl then
@@ -668,7 +710,8 @@ local function refreshOpponents()
 			ui.opp.name.Text = seatName(seat) .. (ko and "  KO" or (picked and "  \u{2713}" or ""))
 			setSide(ui.opp, attrFor(seat, "Points"), attrFor(seat, "Gauge"), attrFor(seat, "GaugeCap"))
 		else
-			ui.opp.name.Text = Theme.HOST_NAME
+			-- the human Rosie waits for a challenger; everyone else is waiting for Rosie
+			ui.opp.name.Text = isHostRosie() and "Next challenger" or (S.layout == "Bar" and Theme.HOST_NAME or "")
 			setSide(ui.opp, 0, 0, 100)
 		end
 		return
@@ -701,6 +744,13 @@ end
 
 local function updateRound()
 	if not ready then return end
+	local cap = ui.round.num.Parent and ui.round.num.Parent:FindFirstChild("Caption")
+	if rosieIdle() then
+		ui.round.num.Text = "—"
+		if cap then cap.Text = "NEXT MATCH" end
+		return
+	end
+	if cap then cap.Text = "ROUND" end
 	ui.round.num.Text = string.format("%d/%d", math.max(S.round, 1), S.maxRounds)
 end
 
@@ -1197,7 +1247,7 @@ local function onTableState(tableId: string, st: string, endsAt: number, info: a
 		local H = hands()
 		if uid == player.UserId and H and H.GetRevealDelay and H.GetRevealDelay(uid, 1) > 0 then
 			holdMineUntil = os.clock() + 2.5
-		elseif uid < 0 and S.layout == "Bar" then
+		elseif uid ~= player.UserId and S.layout == "Bar" and isHostUser(uid) then
 			holdOppUntil = os.clock() + 2.5
 		end
 	elseif st == "GameOver" then
@@ -1268,7 +1318,7 @@ local function onDrinkResult(tableId, userId, flaskId, success, pointsDelta, _ga
 	else
 		-- at a solo bar Rosie's drink is animated server-side: land her result with her reaction
 		local delay = 0
-		if S.layout == "Bar" and userId < 0 and flaskId ~= 0 and Config.Solo then
+		if S.layout == "Bar" and isHostUser(userId) and flaskId ~= 0 and Config.Solo then
 			delay = Config.Solo.HOST_DRINK_REACT_AT or 0
 		end
 		holdOppUntil = os.clock() + delay
@@ -1362,7 +1412,10 @@ function TableUIController.Start()
 		end
 		if Remotes.Notify then
 			Remotes.Notify.OnClientEvent:Connect(function(kind, text)
-				if type(text) == "string" then U.Toast(text, kind) end
+				if type(text) ~= "string" then return end
+				-- the big "You are Rosie!" banner (BecomeRosieUIController) already says this one
+				if string.find(text, "You are " .. Theme.HOST_NAME .. "!", 1, true) == 1 then return end
+				U.Toast(text, kind)
 			end)
 		end
 		if Remotes.ProfileSync then
@@ -1420,8 +1473,23 @@ function TableUIController.Start()
 		end)
 		ui.leaveYes.Activated:Connect(function()
 			ui.confirm.Visible = false
+			if isHostRosie() then
+				U.Toast("Use \"Stop being Rosie\" to leave the bar", "Info")
+				return
+			end
 			if Remotes and Remotes.LeaveTable then Remotes.LeaveTable:FireServer() end
 		end)
+		-- Become Rosie: the human Rosie leaves only through "Stop being Rosie" (BecomeRosieUIController)
+		local function applyRosieLeave()
+			local r = isHostRosie()
+			ui.leave.Visible = not r
+			if r then ui.confirm.Visible = false end
+			refreshMine(true)
+			refreshOpponents()
+			updateRound()
+		end
+		player:GetAttributeChangedSignal("IsHostRosie"):Connect(applyRosieLeave)
+		applyRosieLeave()
 
 		for _, a in { "Points", "Gauge", "GaugeCap" } do
 			player:GetAttributeChangedSignal(a):Connect(function()

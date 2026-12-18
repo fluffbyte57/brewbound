@@ -68,7 +68,30 @@ local function sanitize(s: any): any
 		estimatedTurnSeconds = tonumber(s.estimatedTurnSeconds) or 0,
 		secondsPerSpot = tonumber(s.secondsPerSpot) or 0,
 		yourPosition = tonumber(s.yourPosition),
+		-- Become Rosie: { [barId] = { userId, displayName } } for bars run by a human Rosie
+		hosts = type(s.hosts) == "table" and s.hosts or {},
 	}
+end
+
+-- "Rosie (Name)" for a human Rosie, else "Rosie".
+local function hostLabel(name: any): string
+	if type(name) == "string" and name ~= "" then
+		if string.find(name, HOST, 1, true) == 1 then
+			return name -- server already formatted it
+		end
+		local hr = (Config :: any).HumanRosie
+		local fmt = type(hr) == "table" and type(hr.NAME_FORMAT) == "string" and hr.NAME_FORMAT or (HOST .. " (%s)")
+		return string.format(fmt, name)
+	end
+	return HOST
+end
+
+-- Lazy: BecomeRosieUIController (Client) owns the Become Rosie state and actions.
+local function rosieUI(): any
+	local inst = script.Parent:FindFirstChild("BecomeRosieUIController")
+	if not inst then return nil end
+	local ok, m = pcall(require, inst)
+	return ok and type(m) == "table" and m or nil
 end
 
 function QueueUIController.GetState(): any
@@ -436,6 +459,18 @@ local function build()
 		Parent = footer,
 	})
 	R.joinLeave = button({ Name = "JoinLeave", Size = UDim2.new(1, 0, 0, 56), Text = "Join the line", TextSize = 22, Parent = footer })
+	-- Become Rosie (499 R$ developer product, or "Use now" for a saved one); state from BecomeRosieUIController
+	R.rosie = button({
+		Name = "BecomeRosie",
+		Size = UDim2.new(1, 0, 0, 56),
+		Color = C.Plum,
+		Font = Theme.Font.Title,
+		Text = "Become " .. HOST,
+		TextSize = 19,
+		Parent = footer,
+	})
+	U.New("UIStroke", { Color = C.Pink, Thickness = 1.5, Transparency = 0.25, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = R.rosie })
+	R.rosie.Visible = false
 	R.buyRow = U.New("Frame", { Name = "BuyRow", Size = UDim2.new(1, 0, 0, 56), BackgroundTransparency = 1, Parent = footer })
 	R.boost = button({
 		Name = "Boost",
@@ -595,6 +630,7 @@ local function playingRow(i: number, p: any)
 	}, { U.Corner(UDim.new(0, 12)) })
 	local img = headshot(row, 38, 7)
 	setHeadshot(img, p.userId, p.displayName)
+	local vsName = hostLabel(p.hostName)
 	label({
 		Name = "Name",
 		Position = UDim2.new(0, 54, 0, 5),
@@ -611,8 +647,9 @@ local function playingRow(i: number, p: any)
 		FontFace = Theme.Font.Body,
 		TextSize = 13,
 		TextColor3 = C.PinkSoft,
-		Text = (rnd and rnd > 0) and (max and string.format("Round %d/%d vs %s", rnd, max, HOST) or string.format("Round %d vs %s", rnd, HOST))
-			or ("Sitting down with " .. HOST),
+		Text = p.idleHost and "Behind the bar · waiting for a challenger"
+			or (rnd and rnd > 0) and (max and string.format("Round %d/%d vs %s", rnd, max, vsName) or string.format("Round %d vs %s", rnd, vsName))
+			or ("Sitting down with " .. vsName),
 		Parent = row,
 	})
 	local live = U.New("Frame", {
@@ -627,9 +664,26 @@ local function playingRow(i: number, p: any)
 		Size = UDim2.fromScale(1, 1),
 		TextSize = 12,
 		TextXAlignment = Enum.TextXAlignment.Center,
-		Text = "LIVE",
+		Text = p.idleHost and "HOST" or "LIVE",
 		Parent = live,
 	})
+end
+
+-- Bars whose human Rosie has no match running get an idle "Rosie (Name)" row under Now playing.
+local function idleHosts(st: any): { any }
+	local out = {}
+	if type(st.hosts) ~= "table" then return out end
+	local busyBars = {}
+	for _, p in st.playing do
+		if type(p) == "table" and p.barId ~= nil then busyBars[p.barId] = true end
+	end
+	for barId, h in st.hosts do
+		if type(h) == "table" and not busyBars[barId] then
+			table.insert(out, { barId = barId, userId = tonumber(h.userId), displayName = hostLabel(h.displayName), idleHost = true })
+		end
+	end
+	table.sort(out, function(a, b) return tostring(a.barId) < tostring(b.barId) end)
+	return out
 end
 
 local function entryRow(i: number, e: any, mine: boolean)
@@ -711,7 +765,9 @@ local function render()
 		userCollapsed = nil -- joining / leaving resets the manual toggle
 	end
 	lastPos = pos
-	local show = not seated() and (#entries > 0 or #playing > 0 or pos > 0)
+	local idle = idleHosts(st)
+	-- Always reachable in the lobby (at least the collapsed pill): the panel holds Join + Become Rosie.
+	local show = not seated()
 	gui.Enabled = show
 	if userCollapsed ~= nil then
 		collapsed = userCollapsed
@@ -727,12 +783,18 @@ local function render()
 
 	-- now playing
 	clearRows(R.playing)
+	local rowsShown = 0
 	for i, p in playing do
 		if type(p) == "table" then
 			playingRow(i, p)
+			rowsShown += 1
 		end
 	end
-	local playingH = #playing > 0 and (#playing * PLAY_H) or 0
+	for k, h in idle do
+		playingRow(#playing + k, h)
+		rowsShown += 1
+	end
+	local playingH = rowsShown > 0 and (rowsShown * PLAY_H) or 0
 	R.playing.Size = UDim2.new(1, -20, 0, playingH)
 	local y = 58 + playingH + (playingH > 0 and 4 or 0)
 	R.lineCaption.Position = UDim2.new(0, 16, 0, y)
@@ -750,6 +812,15 @@ local function render()
 	end
 	R.joinLeave.Position = UDim2.new(0, 0, 0, fy)
 	fy += 56
+	local rui = rosieUI()
+	local rb = rui and type(rui.GetButtonState) == "function" and rui.GetButtonState() or nil
+	R.rosie.Visible = rb ~= nil and rb.visible == true
+	if R.rosie.Visible then
+		R.rosie.Position = UDim2.new(0, 0, 0, fy + 8)
+		R.rosie.Text = rb.longText or rb.text or ("Become " .. HOST)
+		setEnabled(R.rosie, rb.enabled == true)
+		fy += 64
+	end
 	R.buyRow.Visible = queued
 	if queued then
 		R.buyRow.Position = UDim2.new(0, 0, 0, fy + 8)
@@ -1046,6 +1117,21 @@ function QueueUIController.Start()
 		R.front.Activated:Connect(function()
 			if R.front.Active then
 				prompt("QueueFront")
+			end
+		end)
+		R.rosie.Activated:Connect(function()
+			local rui = rosieUI()
+			if R.rosie.Active and rui and type(rui.Trigger) == "function" then
+				U.Sfx("Click")
+				task.spawn(rui.Trigger)
+			end
+		end)
+		task.spawn(function()
+			local rui = rosieUI()
+			if rui and rui.Changed then
+				rui.Changed:Connect(function()
+					task.defer(render)
+				end)
 			end
 		end)
 

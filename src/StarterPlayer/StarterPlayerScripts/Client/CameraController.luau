@@ -153,7 +153,23 @@ function CameraController.GetCamPointCFrame(name: string): CFrame?
 end
 
 function CameraController.GetSeatCamCFrame(seatIndex: number): CFrame?
-	return CameraController.GetCamPointCFrame("Seat" .. tostring(seatIndex))
+	local cf = CameraController.GetCamPointCFrame("Seat" .. tostring(seatIndex))
+	-- Rosie's side of a bar (a "Become Rosie" player in Seat2): CamPoints.Seat2 looks level at the
+	-- challenger; tilt it down like the challenger's own Seat1 view so the flasks on the counter sit in
+	-- the lower part of the frame. Position (Rosie's eye at HostMark height) is kept.
+	if cf and seatIndex == 2 and CameraController.GetLayout() == "Bar" then
+		local s1 = CameraController.GetCamPointCFrame("Seat1")
+		local want = s1 and math.asin(math.clamp(s1.LookVector.Y, -1, 1)) or math.rad(-9)
+		want = math.clamp(want, math.rad(-20), math.rad(-4))
+		local look = cf.LookVector
+		local flat = Vector3.new(look.X, 0, look.Z)
+		if flat.Magnitude > 1e-3 and math.asin(math.clamp(look.Y, -1, 1)) > want then
+			flat = flat.Unit
+			local dir = flat * math.cos(want) + Vector3.yAxis * math.sin(want)
+			cf = CFrame.lookAt(cf.Position, cf.Position + dir)
+		end
+	end
+	return cf
 end
 
 local function tableCenter(): Vector3
@@ -664,6 +680,24 @@ function CameraController.Start()
 
 	player:GetAttributeChangedSignal("SeatIndex"):Connect(refreshSeat)
 	player:GetAttributeChangedSignal("TableId"):Connect(refreshSeat)
+	-- Become Rosie: the character is swapped for Rosie's body while TableId/SeatIndex are set; re-seat.
+	player:GetAttributeChangedSignal("IsHostRosie"):Connect(function()
+		task.defer(refreshSeat)
+	end)
+	-- Watchdog: seated (TableId + SeatIndex) but no seat camera yet (table streamed in late, a
+	-- character swap raced the attributes) -> try again. Cheap: one attribute read per second.
+	task.spawn(function()
+		while true do
+			task.wait(1)
+			local idx = player and player:GetAttribute("SeatIndex")
+			local tid = player and player:GetAttribute("TableId")
+			if type(idx) == "number" and idx > 0 and type(tid) == "string" and tid ~= "" then
+				if tableInfo.tableId ~= tid or seatHome == nil or mode == "Off" then
+					refreshSeat()
+				end
+			end
+		end
+	end)
 	player.CharacterAdded:Connect(function()
 		jumpDisabledHumanoid = nil
 		task.defer(refreshSeat)

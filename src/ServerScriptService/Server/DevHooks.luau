@@ -24,6 +24,21 @@
 --   Invoke("RQ", "ClearFakes")
 --   Invoke("RQ", "Join"|"Leave"|"State", userId) -> Result / QueueState
 --   Invoke("XP", userId, standing{points, place, knockedOut}, participants) -> {gain, level, leveledUp}
+--   Become Rosie (Agent S; Server.BecomeRosieService):
+--   Invoke("BR", "Receipt", userId [, purchaseId]) -> decision  fake BecomeRosie receipt (= MonReceipt), counted as
+--        bought from a prompt this session (so it activates like a real purchase). No Robux.
+--   Invoke("BR", "Activate", userId) -> (ok, err)   use a stored token (= Shop "Use now")
+--   Invoke("BR", "Stop", userId) -> Result            Stop being Rosie (confirmed)
+--   Invoke("BR", "State") -> {holder, bars, pending, jobs}
+--   Invoke("BR", "FakeChallenger", barId) -> ok        bot challenger on Seat1 + a full match (tbl.allowBotsOnly)
+--   Invoke("BR", "OtherBuyer", fakeUserId, name)       displace the current Rosie with a fake (no Player) holder:
+--        NPC Rosie renamed, announcement sent, bar attributes set
+--   Invoke("BR", "SimLeave", userId)                   Reset("left") path (player keeps playing, avatar restored)
+--   Invoke("BR", "KillBody", userId)                   Rosie body Humanoid.Health = 0 (re-morph path)
+--   Invoke("BR", "Announce", name)                     local banner + MessagingService publish test
+--   Invoke("BR", "Afk", userId) / Invoke("BR", "Idle")  AFK reset now / make the idle timer expire (refund)
+--   Invoke("BR", "SetPending", userId, n)              set profile.rosiePending (restore test profiles!)
+--   (MonSnapshot / MonRestore also cover rosiePending.)
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 local ServerStorage = game:GetService("ServerStorage")
@@ -53,6 +68,34 @@ function DevHooks.Start()
 			end
 		end
 		return nil
+	end
+	local function monReceipt(userId, productKey, opts)
+		local Mon = require(script.Parent:WaitForChild("MonetizationService"))
+		local Config = require(game:GetService("ReplicatedStorage").Shared.Config)
+		local product = Config.Products[productKey]
+		if not product then return "unknown product" end
+		opts = type(opts) == "table" and opts or {}
+		local pid = product.id
+		local mapped = false
+		if Config.IsPlaceholderId(pid) then
+			pid = 900000000 + #productKey
+			Mon._mapProductForTest(pid, productKey)
+			mapped = true
+		end
+		local channel = nil
+		pcall(function()
+			channel = opts.ad and Enum.ProductPurchaseChannel.AdReward or Enum.ProductPurchaseChannel.InExperience
+		end)
+		local decision = Mon.ProcessReceipt({
+			PlayerId = userId,
+			ProductId = pid,
+			PurchaseId = opts.purchaseId or ("TEST-" .. game:GetService("HttpService"):GenerateGUID(false)),
+			CurrencySpent = 0,
+			PlaceIdWherePurchased = game.PlaceId,
+			ProductPurchaseChannel = channel,
+		})
+		if mapped then Mon._mapProductForTest(pid, nil) end
+		return tostring(decision)
 	end
 	bf.OnInvoke = function(cmd, a, b, c)
 		if cmd == "SetGauge" then
@@ -98,7 +141,7 @@ function DevHooks.Start()
 				return DataService.DeepCopy({ glimmer = p.glimmer, revives = p.revives, cosmetics = p.cosmetics,
 					equipped = p.equipped, adRewards = p.adRewards, starterPack = p.starterPack, labPass = p.labPass,
 					processedReceipts = p.processedReceipts, extras = Mon.GetViewExtras(plr, p),
-					xp = p.xp, queueTokens = p.queueTokens,
+					xp = p.xp, queueTokens = p.queueTokens, rosiePending = p.rosiePending,
 					attr = plr:GetAttribute("EquippedHandSkin") })
 			elseif cmd == "MonAd" then
 				return Mon.RequestRewardedAd(plr)
@@ -106,37 +149,34 @@ function DevHooks.Start()
 				local snap = b
 				if type(snap) ~= "table" then return false end
 				local ok = DataService.Update(plr, function(p)
-					for _, k in { "glimmer", "revives", "cosmetics", "equipped", "adRewards", "starterPack", "labPass", "processedReceipts", "xp", "queueTokens" } do
+					for _, k in { "glimmer", "revives", "cosmetics", "equipped", "adRewards", "starterPack", "labPass", "processedReceipts", "xp", "queueTokens", "rosiePending" } do
 						if snap[k] ~= nil then p[k] = DataService.DeepCopy(snap[k]) end
 					end
 				end)
 				return ok and DataService.SaveNow(plr)
 			end
 			-- MonReceipt
-			local product = Config.Products[b]
-			if not product then return "unknown product" end
-			local opts = type(c) == "table" and c or {}
-			local pid = product.id
-			local mapped = false
-			if Config.IsPlaceholderId(pid) then
-				pid = 900000000 + #b
-				Mon._mapProductForTest(pid, b)
-				mapped = true
+			local _ = Config
+			return monReceipt(a, b, c)
+		elseif cmd == "BR" then
+			local BR = require(script.Parent:WaitForChild("BecomeRosieService"))
+			if a == "Receipt" then
+				local plr = Players:GetPlayerByUserId(b)
+				if not plr then return "no player" end
+				BR._markPrompted(plr)
+				return monReceipt(b, "BecomeRosie", { purchaseId = c })
+			elseif a == "SetPending" then
+				local DataService = require(script.Parent:WaitForChild("DataService"))
+				local plr = Players:GetPlayerByUserId(b)
+				if not plr then return false end
+				local ok = DataService.Update(plr, function(p) p.rosiePending = math.max(0, math.floor(tonumber(c) or 0)) end)
+				return ok and DataService.SaveNow(plr)
+			elseif a == "FakeChallenger" then
+				local tbl = TableService.GetTable(b)
+				if not tbl then return false, "NoTable" end
+				return TableService._devStartMatch(tbl, true)
 			end
-			local channel = nil
-			pcall(function()
-				channel = opts.ad and Enum.ProductPurchaseChannel.AdReward or Enum.ProductPurchaseChannel.InExperience
-			end)
-			local decision = Mon.ProcessReceipt({
-				PlayerId = a,
-				ProductId = pid,
-				PurchaseId = opts.purchaseId or ("TEST-" .. game:GetService("HttpService"):GenerateGUID(false)),
-				CurrencySpent = 0,
-				PlaceIdWherePurchased = game.PlaceId,
-				ProductPurchaseChannel = channel,
-			})
-			if mapped then Mon._mapProductForTest(pid, nil) end
-			return tostring(decision)
+			return BR._dev(a, b, c)
 		elseif cmd == "RQ" then
 			local RQ = require(script.Parent:WaitForChild("RosieQueueService"))
 			if a == "Snapshot" then return RQ._snapshot() end

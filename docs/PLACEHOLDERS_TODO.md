@@ -65,3 +65,9 @@ Badges are free to create (the first few each day), and each needs a 512×512 ic
 - Queue products: Queue Boost (3747558037, 25, move up 3 places) and Queue Jump to Front (3747558085, 75). Managed Pricing on.
 - Two lobby bars (`Workspace.RosieBars.Bar1/Bar2`). More bars = shorter waits: raise `Config.RosieQueue.BARS` and add a matching bar model.
 - Player level from XP (`Config.Levels`); Ranked now unlocks at player level 5.
+
+## Become Rosie + bigger lobby (DONE 2026-12-18)
+
+- Developer product Become Rosie: 3747649366, 499 Robux (Managed Pricing on). Spec and edge-case list: `docs/SPEC_BECOME_ROSIE.md`.
+- Lobby is a 160x120 hall with 3 Quick Play tables (Table1-3) and no host at round tables. Bots/Private spill to off-lobby tables when the 3 are busy.
+- Needs real multi-player testing after publishing: two real buyers, a challenger leaving mid-match, cross-server announcement (MessagingService), table spill-over.

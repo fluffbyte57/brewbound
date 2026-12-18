@@ -36,6 +36,7 @@ export type Seat = {
 	isBot: boolean,
 	personality: BotPersonality?,
 	displayName: string,
+	isHost: boolean?, -- Rosie's seat (NPC Rosie or a human Become-Rosie player)
 }
 
 export type MatchStanding = {
@@ -48,6 +49,7 @@ export type MatchStanding = {
 	xpEarned: number?, -- humans only (LevelService)
 	level: number?, -- player level after this match
 	leveledUp: boolean?,
+	isHost: boolean?, -- Rosie (NPC or human): no rewards
 }
 
 export type UpgradeLevels = { cap: number, resist: number, insight: number, steady: number }
@@ -65,6 +67,7 @@ export type Profile = {
 	processedReceipts: { string }, -- last 50 PurchaseIds
 	xp: number, -- total XP (Config.LevelFromXP)
 	queueTokens: { boost: number, front: number }, -- paid Rosie-queue skips not used yet
+	rosiePending: number, -- unused Become Rosie purchases
 	lock: { jobId: string, ts: number }?,
 }
 
@@ -81,6 +84,7 @@ export type ProfileView = {
 	passes: { [string]: boolean },
 	level: { level: number, xp: number, into: number, need: number }?,
 	queueTokens: { boost: number, front: number }?,
+	rosie: { pending: number }?,
 }
 
 export type QueueEntry = { userId: number, displayName: string, level: number, boosted: boolean, front: boolean }
