@@ -196,6 +196,11 @@ local function defaultProfile()
 			longestStreak = 0, biggestGulp = 0, dailyClaims = 0, upgradesBought = 0,
 		},
 		processedReceipts = {},
+		-- Monetization v2 (Agent M): rewarded-ad revives today (UTC day number), Starter Pack owned,
+		-- last UTC day the Lab Pass daily bonus was claimed.
+		adRewards = { day = 0, count = 0 },
+		starterPack = false,
+		labPass = { day = 0 },
 	}
 end
 DataService.DefaultProfile = defaultProfile
@@ -375,6 +380,13 @@ function DataService.BuildView(player)
 		ranked = deepCopy(p.ranked),
 		stats = deepCopy(p.stats),
 		passes = passes,
+		monetization = (function()
+			if mon and type(mon.GetViewExtras) == "function" then
+				local ok, res = pcall(mon.GetViewExtras, player, p)
+				if ok and type(res) == "table" then return res end
+			end
+			return nil
+		end)(),
 	}
 end
 

@@ -15,6 +15,18 @@
 --   TableService.Revive(player, fraction?) -> (boolean, err?)  (= GaugeService.Revive)
 --   TableService.OnMatchEnded:Connect(fn(tableId, standings, mode, matchId))
 --   TableService.CreateTable(cframe) -> tbl?   clone of ServerStorage.TableTemplate
+--   TableService.GetTables() -> {tbl}   lobby ROUND tables only (Workspace.Tables); Solo bars excluded.
+--   TableService.GetSoloBars() -> {tbl}  TableService.GetAllTables() -> {tbl}
+--   TableService.CreateSoloBar() -> tbl?  (yields up to Config.Solo.TEMPLATE_WAIT for the template)
+-- SOLO BAR (Agent S): JoinQueue(player, "Solo") never uses lobby tables. It reuses a free bar or clones
+--   ServerStorage.SoloBarTemplate into Workspace.SoloBars as "Solo<n>" (TableId "Solo<n>", Mode "Solo",
+--   Layout "Bar", floor at y = 0, Center at x = Config.Solo.BAR_X0 - BAR_SPACING*(n-1), z = 0),
+--   spawns Rosie (NpcHost.SpawnBarHost) at HostMark, registers it with tbl.layout = "Bar", tbl.isBar = true,
+--   tbl.locked = true forever (Casual/Ranked/Private/ReserveTable/LobbyQueue never pick a bar). One human
+--   max, always Seat1 (streamed in + seated). Bot fill = exactly one bot: Rosie in Seat2 (userId -2,
+--   Config.Solo.OPPONENT_NAME / OPPONENT_PERSONALITY, p.isHostBot = true, no apprentice body).
+--   Leaving a bar (LeaveTable, post-match "no rematch") teleports the character to the lobby SpawnLocation.
+--   A player who respawns mid-match at a bar is put back on the stool.
 -- Start rules: Solo starts at once. Otherwise: full (6 humans) = now; 2+ humans = 15 s
 --   (Config.Table.MATCH_START_DELAY) after the 2nd sits; a lone human starts with bots after
 --   SOLO_FALLBACK_DELAY. Empty seats are filled with bots up to FILL_TO participants.
@@ -115,9 +127,12 @@ end
 
 local function newTable(model: Instance)
 	local id = model:GetAttribute("TableId") or model.Name
+	local layout = model:GetAttribute("Layout") == "Bar" and "Bar" or "Round"
 	local tbl = {
 		id = id,
 		model = model,
+		layout = layout,
+		isBar = layout == "Bar",
 		mode = model:GetAttribute("Mode") or "Casual",
 		defaultMode = model:GetAttribute("Mode") or "Casual",
 		rules = { rounds = Config.Round.ROUNDS_PER_MATCH, specials = Config.Specials.ENABLED_DEFAULT },
@@ -129,10 +144,13 @@ local function newTable(model: Instance)
 		phaseEnd = 0,
 		timeScale = 1,
 		running = false,
-		locked = false,
+		locked = layout == "Bar", -- bars are private to the player Solo routing puts there
 		countdownToken = 0,
 		matchId = "",
 	}
+	if tbl.isBar then
+		tbl.mode, tbl.defaultMode = "Solo", "Solo"
+	end
 	tbl.GetAudience = function()
 		local list = {}
 		for i = 1, Config.Table.MAX_PLAYERS do
@@ -190,6 +208,46 @@ local function setPlayerAttrs(player: Player, tableId: string, seatIndex: number
 	player:SetAttribute("SeatIndex", seatIndex)
 end
 
+-- Solo bar exit: put the character back at the lobby spawn (bars are far from the lobby).
+local lobbyRng = Random.new()
+local function returnToLobby(player: Player)
+	task.delay(0.25, function()
+		if player.Parent ~= Players then return end
+		local tid = player:GetAttribute("TableId")
+		if type(tid) == "string" and tid ~= "" then return end -- already seated somewhere else
+		local char = player.Character
+		if not char or not char.PrimaryPart then return end
+		local spawnLoc: BasePart? = nil
+		local direct = workspace:FindFirstChild("SpawnLocation")
+		if direct and direct:IsA("SpawnLocation") then
+			spawnLoc = direct
+		else
+			local bars = workspace:FindFirstChild("SoloBars")
+			for _, d in workspace:GetDescendants() do
+				if d:IsA("SpawnLocation") and not (bars and d:IsDescendantOf(bars)) then
+					spawnLoc = d
+					break
+				end
+			end
+		end
+		local target = spawnLoc
+			and (spawnLoc.CFrame + Vector3.new(lobbyRng:NextNumber(-3, 3), spawnLoc.Size.Y / 2 + 3, lobbyRng:NextNumber(-3, 3)))
+			or CFrame.new(0, 5, 30)
+		pcall(function()
+			player:RequestStreamAroundAsync(target.Position, 3)
+		end)
+		if player.Character == char and char.Parent then
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			if hum and hum.SeatPart then
+				local w = hum.SeatPart:FindFirstChild("SeatWeld")
+				if w then w:Destroy() end
+				hum.Sit = false
+			end
+			char:PivotTo(target)
+		end
+	end)
+end
+
 local function clearPlayerAttrs(player: Player)
 	setPlayerAttrs(player, "", 0)
 	for _, k in { "Gauge", "GaugeCap", "Points", "KnockedOut", "SkipsLeft", "SteadyLeft", "HasPicked",
@@ -212,6 +270,12 @@ function TableService.SeatPlayer(player: Player, tableId: string, seatIndex: num
 	end
 	if tbl.state ~= "Waiting" or tbl.running then return result(false, "MatchInProgress") end
 	if tbl.locked and not (opts and opts.bypassLock) then return result(false, "TableLocked") end
+	if tbl.isBar then
+		-- One human per bar, always on the stool (Seat1); Seat2 is Rosie's.
+		if seatIndex ~= nil and seatIndex ~= 1 then return result(false, "BadSeat") end
+		if #humans(tbl) > 0 or tbl.seats[1] then return result(false, "TableFull") end
+		seatIndex = 1
+	end
 	if seatIndex ~= nil then
 		if type(seatIndex) ~= "number" or seatIndex % 1 ~= 0 or seatIndex < 1 or seatIndex > Config.Table.MAX_PLAYERS then
 			return result(false, "BadSeat")
@@ -273,11 +337,12 @@ function TableService.LeaveTable(player: Player)
 		local hum = characterHumanoid(player)
 		p.unseating = true
 		if seat and hum and seat.Occupant == hum then ejectHumanoid(seat, hum) end
+		if tbl.isBar and player.Parent then returnToLobby(player) end
 		updateSeatAttrs(tbl, p.seatIndex)
 		if not tbl.running then
 			if #humans(tbl) == 0 then
 				tbl.countdownToken += 1
-				tbl.locked = false
+				tbl.locked = tbl.isBar
 				tbl.mode = tbl.defaultMode
 				tbl.rules = { rounds = Config.Round.ROUNDS_PER_MATCH, specials = Config.Specials.ENABLED_DEFAULT }
 				broadcastWaiting(tbl, 0)
@@ -290,6 +355,26 @@ function TableService.LeaveTable(player: Player)
 end
 
 local function fillBots(tbl)
+	if tbl.isBar then
+		-- Solo bar: exactly one opponent, Rosie (the bar's host), in Seat2.
+		local S = Config.Solo
+		local i = S.OPPONENT_SEAT
+		if not tbl.seats[i] then
+			local p = GaugeService.NewParticipant({
+				player = nil,
+				userId = -i,
+				seatIndex = i,
+				isBot = true,
+				personality = S.OPPONENT_PERSONALITY,
+				displayName = S.OPPONENT_NAME,
+				seatInstance = seatPart(tbl, i),
+				tbl = tbl,
+			})
+			p.isHostBot = true
+			tbl.seats[i] = p
+		end
+		return
+	end
 	local count = 0
 	for i = 1, Config.Table.MAX_PLAYERS do
 		if tbl.seats[i] then count += 1 end
@@ -323,7 +408,7 @@ local function startMatch(tbl)
 	refreshAllSeats(tbl)
 	for i = 1, Config.Table.MAX_PLAYERS do
 		local p = tbl.seats[i]
-		if p and p.isBot then
+		if p and p.isBot and not p.isHostBot then
 			local ok, err = pcall(NpcHost.SpawnBotBody, tbl, p)
 			if not ok then warn("[TableService] bot body failed: " .. tostring(err)) end
 		end
@@ -358,7 +443,7 @@ local function startMatch(tbl)
 			broadcastWaiting(tbl, 0)
 			startMatch(tbl) -- rematch with the same table/mode
 		else
-			tbl.locked = false
+			tbl.locked = tbl.isBar
 			tbl.mode = tbl.defaultMode
 			broadcastWaiting(tbl, 0)
 		end
@@ -407,12 +492,103 @@ function TableService.RankedAllowed(player: Player): boolean
 	return false
 end
 
+local function soloFolder(): Folder
+	local f = workspace:FindFirstChild("SoloBars")
+	if not f then
+		f = Instance.new("Folder")
+		f.Name = "SoloBars"
+		f.Parent = workspace
+	end
+	return f :: Folder
+end
+
+local warnedNoTemplate = false
+function TableService.CreateSoloBar()
+	local S = Config.Solo
+	local template = ServerStorage:FindFirstChild("SoloBarTemplate")
+	local deadline = os.clock() + (S.TEMPLATE_WAIT or 0)
+	while not template and os.clock() < deadline do
+		task.wait(0.5)
+		template = ServerStorage:FindFirstChild("SoloBarTemplate")
+	end
+	if not template or not template:IsA("Model") then
+		if not warnedNoTemplate then
+			warnedNoTemplate = true
+			warn("[TableService] ServerStorage.SoloBarTemplate missing: Solo unavailable")
+		end
+		return nil
+	end
+	local n = 1
+	while tables["Solo" .. n] do n += 1 end
+	if n > (S.MAX_BARS or 12) then return nil end
+	local m = template:Clone()
+	m.Name = "Solo" .. n
+	m:SetAttribute("TableId", m.Name)
+	m:SetAttribute("Mode", "Solo")
+	m:SetAttribute("Layout", "Bar")
+	m.ModelStreamingMode = Enum.ModelStreamingMode.Atomic
+	for _, d in m:GetDescendants() do
+		if d:IsA("Script") or d:IsA("LocalScript") then d:Destroy() end
+	end
+	-- Centre at x = BAR_X0 - BAR_SPACING*(n-1), z = 0; bottom of the bar room on y = 0.
+	local pivot = m:GetPivot()
+	local bb, size = m:GetBoundingBox()
+	local bottom = bb.Position.Y - size.Y / 2
+	local x = S.BAR_X0 - S.BAR_SPACING * (n - 1)
+	m:PivotTo(pivot + Vector3.new(x - pivot.X, -bottom, -pivot.Z))
+	local ok, err = pcall(NpcHost.SpawnBarHost, m)
+	if not ok then warn("[TableService] SpawnBarHost failed: " .. tostring(err)) end
+	m.Parent = soloFolder()
+	local tbl = TableService.RegisterTable(m)
+	broadcastWaiting(tbl, 0)
+	return tbl
+end
+
+local function joinSolo(player: Player)
+	local now = os.clock()
+	local function freeBar(tbl)
+		return tbl.isBar and tbl.state == "Waiting" and not tbl.running and #humans(tbl) == 0
+			and not (tbl.reservedBy and tbl.reservedBy ~= player and now < (tbl.reservedUntil or 0))
+	end
+	local pick
+	for _, id in order do
+		if freeBar(tables[id]) then
+			pick = tables[id]
+			break
+		end
+	end
+	if not pick then pick = TableService.CreateSoloBar() end
+	if not pick then return result(false, "SoloUnavailable") end
+	pick.reservedBy, pick.reservedUntil = player, os.clock() + 15
+	local seat = seatPart(pick, 1)
+	if seat then
+		pcall(function()
+			player:RequestStreamAroundAsync(seat.Position, 5)
+		end)
+	end
+	if player.Parent ~= Players then
+		pick.reservedBy = nil
+		return result(false, "Left")
+	end
+	local current = seatOf[player]
+	if current and current.tbl and current.tbl.running and not current.left then
+		pick.reservedBy = nil
+		return result(false, "InMatch")
+	end
+	local res = TableService.SeatPlayer(player, pick.id, 1, { bypassLock = true })
+	pick.reservedBy = nil
+	return res
+end
+
 function TableService.JoinQueue(player: Player, mode)
 	if type(mode) ~= "string" or not VALID_MODES[mode] then return result(false, "BadMode") end
 	if mode == "Private" then return result(false, "UseJoinByCode") end
 	local current = seatOf[player]
 	if current and current.tbl and current.tbl.running and not current.left then
 		return result(false, "InMatch")
+	end
+	if mode == "Solo" then
+		return joinSolo(player)
 	end
 	if mode == "Ranked" and not TableService.RankedAllowed(player) then
 		return result(false, "RankedLocked")
@@ -424,20 +600,18 @@ function TableService.JoinQueue(player: Player, mode)
 		return false
 	end
 	local pick
-	if mode ~= "Solo" then
-		for _, id in order do
-			local tbl = tables[id]
-			if tbl.state == "Waiting" and not tbl.running and not tbl.locked and tbl.mode == mode
-				and #humans(tbl) > 0 and free(tbl) then
-				pick = tbl
-				break
-			end
+	for _, id in order do
+		local tbl = tables[id]
+		if not tbl.isBar and tbl.state == "Waiting" and not tbl.running and not tbl.locked and tbl.mode == mode
+			and #humans(tbl) > 0 and free(tbl) then
+			pick = tbl
+			break
 		end
 	end
 	if not pick then
 		for _, id in order do
 			local tbl = tables[id]
-			if tbl.state == "Waiting" and not tbl.running and not tbl.locked and #humans(tbl) == 0 then
+			if not tbl.isBar and tbl.state == "Waiting" and not tbl.running and not tbl.locked and #humans(tbl) == 0 then
 				pick = tbl
 				break
 			end
@@ -446,7 +620,7 @@ function TableService.JoinQueue(player: Player, mode)
 	if not pick then return result(false, "TablesBusy") end
 	if #humans(pick) == 0 then
 		pick.mode = mode
-		pick.locked = (mode == "Solo")
+		pick.locked = false
 		if pick.model then pick.model:SetAttribute("Mode", mode) end
 	end
 	return TableService.SeatPlayer(player, pick.id, nil, { bypassLock = true })
@@ -456,7 +630,7 @@ function TableService.ReserveTable(mode, rules)
 	if type(mode) ~= "string" or not VALID_MODES[mode] then return nil end
 	for _, id in order do
 		local tbl = tables[id]
-		if tbl.state == "Waiting" and not tbl.running and not tbl.locked and #humans(tbl) == 0 then
+		if not tbl.isBar and tbl.state == "Waiting" and not tbl.running and not tbl.locked and #humans(tbl) == 0 then
 			tbl.mode = mode
 			tbl.locked = true
 			tbl.rules = {
@@ -474,7 +648,7 @@ end
 
 function TableService.ReleaseTable(tableId)
 	local tbl = tables[tableId]
-	if not tbl or tbl.running then return end
+	if not tbl or tbl.running or tbl.isBar then return end
 	tbl.locked = false
 	tbl.mode = tbl.defaultMode
 	if tbl.model then tbl.model:SetAttribute("Mode", tbl.mode) end
@@ -483,6 +657,20 @@ end
 
 function TableService.GetTable(tableId) return tables[tableId] end
 function TableService.GetTables()
+	local list = {}
+	for _, id in order do
+		if not tables[id].isBar then table.insert(list, tables[id]) end
+	end
+	return list
+end
+function TableService.GetSoloBars()
+	local list = {}
+	for _, id in order do
+		if tables[id].isBar then table.insert(list, tables[id]) end
+	end
+	return list
+end
+function TableService.GetAllTables()
 	local list = {}
 	for _, id in order do table.insert(list, tables[id]) end
 	return list
@@ -505,7 +693,11 @@ local function hookSeats(tbl)
 		if seat and seat:IsA("Seat") then
 			seat:SetAttribute("SeatIndex", i)
 			local prompt = seat:FindFirstChild("SeatPrompt")
-			if not prompt then
+			if tbl.isBar then
+				-- Bars are entered only through JoinQueue("Solo"): no walk-up prompt.
+				if prompt then prompt:Destroy() end
+				prompt = nil
+			elseif not prompt then
 				prompt = Instance.new("ProximityPrompt")
 				prompt.Name = "SeatPrompt"
 				prompt.ActionText = "Take Seat"
@@ -515,14 +707,14 @@ local function hookSeats(tbl)
 				prompt.RequiresLineOfSight = false
 				prompt.Parent = seat
 			end
-			prompt.Triggered:Connect(function(player)
+			if prompt then prompt.Triggered:Connect(function(player)
 				if not RemoteGuard.Allow(player, "SeatPrompt") then return end
 				local res = TableService.SeatPlayer(player, tbl.id, i)
 				if not res.ok then
 					local r = remotes()
 					if r and r.Notify then r.Notify:FireClient(player, "Error", "Can't sit: " .. tostring(res.err)) end
 				end
-			end)
+			end) end
 			local lastHum: Humanoid? = nil
 			seat:GetPropertyChangedSignal("Occupant"):Connect(function()
 				local hum = seat.Occupant
@@ -636,8 +828,27 @@ function TableService.Start()
 	for _, p in Players:GetPlayers() do
 		if p:GetAttribute("TableId") == nil then setPlayerAttrs(p, "", 0) end
 	end
+	-- Solo bar: a player who respawns mid-session goes straight back to their stool.
+	local function hookCharacter(player: Player)
+		player.CharacterAdded:Connect(function()
+			local p = seatOf[player]
+			if not (p and p.tbl and p.tbl.isBar and not p.left) then return end
+			task.delay(0.5, function()
+				if seatOf[player] ~= p or p.left then return end
+				local seat = seatPart(p.tbl, p.seatIndex)
+				if seat then
+					pcall(function()
+						player:RequestStreamAroundAsync(seat.Position, 3)
+					end)
+				end
+				if seatOf[player] == p and not p.left then sitCharacter(p.tbl, p) end
+			end)
+		end)
+	end
+	for _, p in Players:GetPlayers() do hookCharacter(p) end
 	Players.PlayerAdded:Connect(function(player)
 		setPlayerAttrs(player, "", 0)
+		hookCharacter(player)
 	end)
 	for _, tbl in TableService.GetTables() do
 		broadcastWaiting(tbl, 0)

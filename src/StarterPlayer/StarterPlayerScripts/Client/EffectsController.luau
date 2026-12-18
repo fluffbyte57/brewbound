@@ -1,4 +1,6 @@
--- Client.EffectsController (owner: Agent D, client feel)
+-- Client.EffectsController (owner: Agent C, client match; was Agent D)
+-- First person: our own drink outcome (sounds, hiccup, knockout) waits for HandsController's drink
+-- animation reveal; knockouts no longer cut the camera to a face (FOV push + caption only).
 -- * Gauge-scaled screen blur, colour shift and camera sway (local player's Gauge/GaugeCap attributes).
 -- * Reduced motion: Player attribute "ReducedMotion" (boolean, may be set client-side by SettingsGui)
 --   or EffectsController.SetReducedMotion(bool). Cuts sway/hiccup/tilt to ~15%.
@@ -28,6 +30,7 @@ local Debris = game:GetService("Debris")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
+local Theme = require(Shared:WaitForChild("Theme"))
 
 local EffectsController = {}
 
@@ -174,7 +177,7 @@ local function buildGui()
 	local fade = Instance.new("Frame")
 	fade.Name = "Fade"
 	fade.Size = UDim2.fromScale(1, 1)
-	fade.BackgroundColor3 = Color3.fromRGB(20, 8, 28)
+	fade.BackgroundColor3 = Theme.Color.Ink
 	fade.BackgroundTransparency = 1
 	fade.BorderSizePixel = 0
 	fade.Active = false
@@ -188,13 +191,15 @@ local function buildGui()
 	cap.BackgroundTransparency = 1
 	cap.Text = ""
 	cap.TextScaled = true
-	cap.FontFace = Font.fromEnum(Enum.Font.FredokaOne)
-	cap.TextColor3 = Color3.fromRGB(255, 226, 120)
+	cap.FontFace = Theme.Font.Title
+	cap.TextColor3 = Theme.Color.Pink
 	cap.Visible = false
 	cap.ZIndex = 2
+	cap.Position = UDim2.fromScale(0.5, 0.3)
+	cap.Size = UDim2.fromScale(0.6, 0.1)
 	local stroke = Instance.new("UIStroke")
-	stroke.Thickness = 4
-	stroke.Color = Color3.fromRGB(70, 20, 90)
+	stroke.Thickness = 3
+	stroke.Color = Theme.Color.Ink
 	stroke.Parent = cap
 	local scale = Instance.new("UIScale")
 	scale.Parent = cap
@@ -350,12 +355,15 @@ function EffectsController.PlayKnockout(userId: number, seatIndex: number?, isLo
 			fadeTo(0.75, 0.3)
 			TweenService:Create(koRoll, TweenInfo.new(0.4), { Value = 6 * ms }):Play()
 		end
-		if Cam and seatIndex then
-			Cam.SlowPush(seatIndex, REPLAY_TIME)
-			Cam.SetFov(Config.Camera.FOV - 14, 0.5)
+		-- first person: no cut to the knocked-out face, just a slow FOV push on the current view
+		if Cam then
+			Cam.SetFov(Config.Camera.FOV - 10, 0.8)
 		end
 		EffectsController.PlaySound("Fascinating")
-		EffectsController.ShowCaption("FASCINATING!", REPLAY_TIME)
+		if not local_ then
+			-- our own knockout gets KnockoutUIController's "Knocked out!" title instead
+			EffectsController.ShowCaption("FASCINATING!", REPLAY_TIME)
+		end
 		task.delay(REPLAY_TIME, function()
 			if my ~= koToken then return end
 			fadeTo(1, 0.4)
@@ -364,7 +372,12 @@ function EffectsController.PlayKnockout(userId: number, seatIndex: number?, isLo
 				Cam.SetFov(Config.Camera.FOV, 0.4)
 				Cam.HoldFor(0)
 			end
-			if local_ then
+			local multi = false
+			if Cam and Cam.GetTableInfo then
+				local info = Cam.GetTableInfo().info
+				multi = type(info) == "table" and type(info.seats) == "table" and #info.seats > 2
+			end
+			if local_ and multi then
 				local Spectate = mod("SpectateController")
 				if Spectate and Spectate.Begin then
 					Spectate.Begin()
@@ -382,25 +395,38 @@ end
 ------------------------------------------------------------------------
 -- Remote handlers
 ------------------------------------------------------------------------
+local function revealDelay(userId, flaskId): number
+	local H = mod("HandsController")
+	if H and H.GetRevealDelay then
+		local ok, d = pcall(H.GetRevealDelay, userId, flaskId)
+		if ok and type(d) == "number" then return d end
+	end
+	return 0
+end
+
 local function onDrinkResult(tableId, userId, flaskId, success, _pointsDelta, _gauge, _cap, knockedOut, effect)
 	if not player then return end
 	local myTable = player:GetAttribute("TableId")
 	if type(myTable) == "string" and myTable ~= "" and tableId ~= myTable then return end
-	if knockedOut then
-		EffectsController.PlayKnockout(userId, nil, userId == player.UserId)
-		return
+	if userId == player.UserId and type(effect) == "string" and pending[effect] ~= nil and not success then
+		pending[effect] = true
 	end
-	if userId ~= player.UserId then return end
-	if flaskId == 0 then return end -- skip
-	if success then
-		EffectsController.PlaySound("Success")
-	else
-		EffectsController.PlaySound("Fail")
-		EffectsController.Hiccup(1)
-		if type(effect) == "string" and pending[effect] ~= nil then
-			pending[effect] = true
+	-- our own result lands when the drink animation reveals it
+	local delay = userId == player.UserId and revealDelay(userId, flaskId) or 0
+	task.delay(delay, function()
+		if knockedOut then
+			EffectsController.PlayKnockout(userId, nil, userId == player.UserId)
+			return
 		end
-	end
+		if userId ~= player.UserId then return end
+		if flaskId == 0 then return end -- skip
+		if success then
+			EffectsController.PlaySound("Success")
+		else
+			EffectsController.PlaySound("Fail")
+			EffectsController.Hiccup(1)
+		end
+	end)
 end
 
 local function onProfile(view)
@@ -421,7 +447,11 @@ local function step(dt: number)
 	local cap = player:GetAttribute("GaugeCap")
 	local seated = (player:GetAttribute("SeatIndex") or 0) ~= 0
 	local target = 0
-	if seated and type(gauge) == "number" and type(cap) == "number" and player:GetAttribute("KnockedOut") ~= true then
+	local H = mod("HandsController")
+	local holding = H and H.IsHoldingResult and H.IsHoldingResult()
+	if holding then
+		target = smoothedRatio -- don't give the result away before the drink animation reveals it
+	elseif seated and type(gauge) == "number" and type(cap) == "number" and player:GetAttribute("KnockedOut") ~= true then
 		target = EffectsController.IntensityFor(gauge, cap)
 	end
 	smoothedRatio += (target - smoothedRatio) * math.min(dt * 2, 1)

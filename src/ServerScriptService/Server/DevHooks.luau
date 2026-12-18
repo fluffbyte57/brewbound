@@ -1,8 +1,21 @@
 -- DevHooks (owner: Lead). STUDIO-ONLY test hooks for play-testing (never active on live servers).
 -- ServerStorage.BrewDevHook (BindableFunction, server-side only; clients cannot reach it):
---   Invoke("SetGauge", userId, value)      set a seated player's gauge (next drink can KO)
+--   Invoke("SetGauge", userId, value, tableId?)  set a seated player's gauge (next drink can KO);
+--                                          bots (userId < 0, e.g. Rosie = -2) need tableId (or first match)
+--   Invoke("SetSkips", userId, n, tableId?)  set skips left (bots skip instead of a certain KO)
+--   Invoke("DrinkSlowMo", k)              Rosie's bar drink animation k times slower (1 = normal)
+--   Invoke("HostDrink", tableId, flaskId, outcome)  play Rosie's drink ("success"|"fail"|"ko"|"skip")
+--   Invoke("HostReset", tableId)           Rosie back to her standing pose
 --   Invoke("TimeScale", tableId, scale)     scale phase timers of one table (1 = normal)
 --   Invoke("State", tableId) -> {state, round, mode, seats}
+--   Monetization v2 (Agent M):
+--   Invoke("MonSnapshot", userId) -> {glimmer, revives, cosmetics, equipped, adRewards, starterPack, labPass,
+--        processedReceipts, extras}  (deep copy)
+--   Invoke("MonReceipt", userId, productKey, {ad = bool, purchaseId = string?}) -> decision string
+--        calls MonetizationService.ProcessReceipt with a FAKE receipt (no Robux; placeholder ids are mapped
+--        to a temporary fake ProductId for the call)
+--   Invoke("MonRestore", userId, snapshot) -> boolean   writes the snapshot fields back + SaveNow
+--   Invoke("MonAd", userId) -> Result                   MonetizationService.RequestRewardedAd checks
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 local ServerStorage = game:GetService("ServerStorage")
@@ -17,12 +30,47 @@ function DevHooks.Start()
 	local TableService = require(script.Parent:WaitForChild("TableService"))
 	local bf = ServerStorage:FindFirstChild("BrewDevHook") or Instance.new("BindableFunction")
 	bf.Name = "BrewDevHook"
-	bf.OnInvoke = function(cmd, a, b)
+	local function findParticipant(userId, tableId)
+		if type(userId) ~= "number" then return nil end
+		if userId > 0 then
+			local plr = Players:GetPlayerByUserId(userId)
+			return plr and GaugeService.GetParticipant(plr)
+		end
+		local list = TableService.GetAllTables and TableService.GetAllTables() or TableService.GetTables()
+		for _, tbl in list do
+			if tableId == nil or tbl.id == tableId then
+				for _, p in tbl.seats do
+					if p and p.userId == userId and not p.left then return p end
+				end
+			end
+		end
+		return nil
+	end
+	bf.OnInvoke = function(cmd, a, b, c)
 		if cmd == "SetGauge" then
-			local plr = Players:GetPlayerByUserId(a)
-			local p = plr and GaugeService.GetParticipant(plr)
+			local p = findParticipant(a, c)
 			if not p then return false end
 			p.gauge = b
+			GaugeService.Sync(p)
+			return true
+		elseif cmd == "DrinkSlowMo" or cmd == "HostDrink" or cmd == "HostReset" then
+			local NpcHost = require(script.Parent:WaitForChild("NpcHost"))
+			if cmd == "DrinkSlowMo" then
+				NpcHost.DrinkSlowMo = tonumber(a) or 1
+				return true
+			end
+			local tbl = TableService.GetTable(a)
+			if not tbl then return false end
+			if cmd == "HostDrink" then
+				NpcHost.HostDrink(tbl, b, c or "success")
+			else
+				NpcHost.ResetPose(tbl)
+			end
+			return true
+		elseif cmd == "SetSkips" then
+			local p = findParticipant(a, c)
+			if not p then return false end
+			p.skipsLeft = b
 			GaugeService.Sync(p)
 			return true
 		elseif cmd == "TimeScale" then
@@ -30,10 +78,66 @@ function DevHooks.Start()
 			if not tbl then return false end
 			tbl.timeScale = b
 			return true
+		elseif cmd == "MonSnapshot" or cmd == "MonReceipt" or cmd == "MonRestore" or cmd == "MonAd" then
+			local DataService = require(script.Parent:WaitForChild("DataService"))
+			local Mon = require(script.Parent:WaitForChild("MonetizationService"))
+			local Config = require(game:GetService("ReplicatedStorage").Shared.Config)
+			local plr = Players:GetPlayerByUserId(a)
+			if not plr then return nil end
+			if cmd == "MonSnapshot" then
+				local p = DataService.GetProfile(plr)
+				if not p then return nil end
+				return DataService.DeepCopy({ glimmer = p.glimmer, revives = p.revives, cosmetics = p.cosmetics,
+					equipped = p.equipped, adRewards = p.adRewards, starterPack = p.starterPack, labPass = p.labPass,
+					processedReceipts = p.processedReceipts, extras = Mon.GetViewExtras(plr, p),
+					attr = plr:GetAttribute("EquippedHandSkin") })
+			elseif cmd == "MonAd" then
+				return Mon.RequestRewardedAd(plr)
+			elseif cmd == "MonRestore" then
+				local snap = b
+				if type(snap) ~= "table" then return false end
+				local ok = DataService.Update(plr, function(p)
+					for _, k in { "glimmer", "revives", "cosmetics", "equipped", "adRewards", "starterPack", "labPass", "processedReceipts" } do
+						if snap[k] ~= nil then p[k] = DataService.DeepCopy(snap[k]) end
+					end
+				end)
+				return ok and DataService.SaveNow(plr)
+			end
+			-- MonReceipt
+			local product = Config.Products[b]
+			if not product then return "unknown product" end
+			local opts = type(c) == "table" and c or {}
+			local pid = product.id
+			local mapped = false
+			if Config.IsPlaceholderId(pid) then
+				pid = 900000000 + #b
+				Mon._mapProductForTest(pid, b)
+				mapped = true
+			end
+			local channel = nil
+			pcall(function()
+				channel = opts.ad and Enum.ProductPurchaseChannel.AdReward or Enum.ProductPurchaseChannel.InExperience
+			end)
+			local decision = Mon.ProcessReceipt({
+				PlayerId = a,
+				ProductId = pid,
+				PurchaseId = opts.purchaseId or ("TEST-" .. game:GetService("HttpService"):GenerateGUID(false)),
+				CurrencySpent = 0,
+				PlaceIdWherePurchased = game.PlaceId,
+				ProductPurchaseChannel = channel,
+			})
+			if mapped then Mon._mapProductForTest(pid, nil) end
+			return tostring(decision)
 		elseif cmd == "State" then
 			local tbl = TableService.GetTable(a)
 			if not tbl then return nil end
-			return { state = tbl.state, round = tbl.round, mode = tbl.mode, running = tbl.running }
+			local seats = {}
+			for i, p in tbl.seats do
+				seats[i] = { userId = p.userId, name = p.displayName, gauge = p.gauge, points = p.points,
+					knockedOut = p.knockedOut, isBot = p.isBot, left = p.left }
+			end
+			return { state = tbl.state, round = tbl.round, mode = tbl.mode, running = tbl.running,
+				layout = tbl.layout, firstSeat = tbl.firstSeat, seats = seats }
 		end
 		return nil
 	end

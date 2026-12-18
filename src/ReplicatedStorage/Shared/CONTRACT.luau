@@ -261,6 +261,51 @@
    LobbyUIController: LobbyGui, Daily popup, SettingsGui; LevelFromProfile(view)
    ShopController: Open, Close, Toggle, IsOpen, OfferRevive, HideReviveOffer, ShowToast,
      ReviveOfferClosed
+ Solo bar (server, Agent S): JoinQueue("Solo") never uses Workspace.Tables. TableService reuses a free
+   bar or clones ServerStorage.SoloBarTemplate into Workspace.SoloBars as model "Solo<n>" (TableId =
+   model name, attributes Mode="Solo", Layout="Bar"; floor at y=0, Center at x=-600-200*(n-1), z=0;
+   ModelStreamingMode Atomic). CLIENTS: find the table model as Workspace.Tables[TableId] OR
+   Workspace.SoloBars[TableId]. tbl.layout = "Bar", tbl.isBar, permanently locked (Casual/Ranked/Private,
+   ReserveTable and LobbyQueue never pick a bar); one human, always Seat1 (streamed in + seated); leaving
+   (LeaveTable or no rematch) teleports the character to the lobby SpawnLocation; respawn mid-match
+   re-seats. Opponent = exactly one bot, Rosie: Seat2, userId -2, displayName Config.Solo.OPPONENT_NAME,
+   personality Config.Solo.OPPONENT_PERSONALITY, same flasks/odds/rules, gauge mirrored on Seat2 attrs.
+   No apprentice body: her body is the bar's "Host" (ServerStorage.HostNPC clone, standing, anchored at
+   HostMark). Turn order alternates (firstSeat rotates 1,2,1...). Mirror Tonic = swap gauges with the
+   opponent (Config.Solo.MIRROR_ENABLED=false turns it into an Antidote at bars). DrinkReveal lasts
+   Config.Solo.DRINK_TIME per drinker. Config.Solo{OPPONENT_NAME, OPPONENT_PERSONALITY, OPPONENT_SEAT,
+   OPPONENT_USER_ID, DRINK_TIME, HOST_DRINK_REACT_AT, BAR_X0, BAR_SPACING, MAX_BARS, TEMPLATE_WAIT,
+   MIRROR_ENABLED}. TableState info gains `layout` ("Round"|"Bar").
+   Drinks at a bar (moment DrinkResult fires): Rosie -> NpcHost.HostDrink (flask floats into her hand
+   as Host.HeldFlask, drinks, reacts: bounce / wobble / KO slump over the counter); human -> counter flask
+   LiveFlasks.Flask<id> gets PickedBy=userId, Hidden=true and goes invisible (client shows it in the
+   player's hands, built from the flask's ModelName/LiquidColor/GlowColor attributes; see NpcHost header).
+   Quips use NpcHost.LINES Solo*/Rosie* sets. APIs: TableService.CreateSoloBar, GetSoloBars,
+   GetAllTables (GetTables = lobby round tables only); NpcHost.SpawnBarHost, HostDrink, HostKnockout,
+   ResetPose, MarkPicked. Dev hook: Invoke("SetGauge"|"SetSkips", -2, v, "Solo1") for Rosie.
+ Monetization v2 (Agent M; Server.MonetizationService is the only writer). Every new Robux id is a
+   placeholder (0 / "") until created in Creator Hub: buttons show "Soon"/"Coming soon", nothing prompts.
+   Config: Ads{REWARDED_REVIVE_PER_DAY=5, REVIVE_PLACEMENT_ID (0 = default), REWARD_PRODUCT="Revive"};
+     Products.StarterPack{id,price 99,revives 3,glimmer 1500,cosmetic HandSkin_VelvetNight,starterPack};
+     Products.HandSkin_VelvetNight/_CandyStripe/_Starlight/_Gilded {id, price, cosmetic};
+     Subscriptions.LabPass{id "EXP-...", name, DAILY_GLIMMER 200, handSkin}; IsPlaceholderSubscription(id);
+     HandSkins = ordered list {key, name, desc, cosmetic?, sleeve, sleeveMaterial, cuff, cuffMaterial,
+     glimmer?, product?, subscription?}; GetHandSkin(key).
+   Remotes (RemoteFunctions, RemoteGuard-limited): RequestRewardedAd() -> Result{data{result, completed,
+     left}} (lobby only, refused at a table or after 5 today; the server calls AdService and the reward is
+     granted ONLY in ProcessReceipt with ProductPurchaseChannel.AdReward); ShopAction(action, arg?) ->
+     Result{data = ProfileView}: BuyHandSkin(key) (Glimmer, atomic spend + grant + auto-equip),
+     EquipHandSkin(key), BuyStarterPack (server checks ownership, then prompts), SubscribeLabPass,
+     ClaimLabPass (+200 Glimmer once per UTC day while subscribed and the current cycle is paid).
+   Profile: adRewards{day, count} (UTC day = floor(os.time()/86400); Robux Revive buys never count),
+     starterPack (bool), labPass{day}; skins in cosmetics[HandSkin_*], equipped.handSkin = HandSkins key.
+   ProfileView.monetization = {adsEnabled, adRevivesLeft, adRevivesMax, starterPack, handSkin,
+     labPass{available, active, canClaim}}.
+   Player attributes (server): EquippedHandSkin ("" = avatar's own; validated ownership, Lab skin only
+     while subscribed) -> HandsController recolours the viewmodel sleeves/cuffs; LabPass (bool) -> "LAB"
+     tag in the versus strip (TableUIController) and on the results card (KnockoutUIController).
+   Client: ShopController tabs Passes (Lab Pass card first) / Items (ad card + Starter Pack first) / Hands /
+     Upgrades, plus a once-per-session dismissible Starter Pack card (ShopGui.Root.StarterOffer).
 =====================================================================================
 ]]
 return {}

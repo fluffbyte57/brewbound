@@ -1,4 +1,6 @@
--- UIUtil (Agent E). Shared helpers for Brewbound UI controllers. Not auto-loaded (child module).
+-- UIUtil (owner: Agent C). Shared helpers for Brewbound UI controllers. Not auto-loaded (child module).
+-- Theme-based builders (U.New, U.Corner, U.Stroke, U.Pill), U.MatchScale (gentler phone scaling),
+-- toasts (U.Toast), SFX (U.Sfx), remote invoke with timeout (U.Invoke), controller lookup.
 -- Settings live as LocalPlayer attributes (written by LobbyUIController):
 --   ReducedMotion: boolean (also pushed to EffectsController.SetReducedMotion),
 --   MusicVolume: number 0..1, SfxVolume: number 0..1
@@ -9,9 +11,11 @@ local Workspace = game:GetService("Workspace")
 local MarketplaceService = game:GetService("MarketplaceService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local Theme = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Theme"))
 
 local player = Players.LocalPlayer
 local U = {}
+U.Theme = Theme
 
 U.Colors = {
 	parchment = Color3.fromRGB(236, 220, 184), wood = Color3.fromRGB(58, 38, 26), woodLight = Color3.fromRGB(92, 60, 38),
@@ -64,6 +68,27 @@ function U.AutoScale(gui: ScreenGui)
 	table.insert(scaled, s)
 	;(s :: UIScale).Scale = scaleFor()
 end
+-- Match UI: shrinks less on phones (min 0.74) so 64 px buttons stay >= ~47 pt.
+local matchScaled = {}
+local function matchScaleFor(): number
+	local cam = Workspace.CurrentCamera
+	if not cam then
+		return 1
+	end
+	local vp = cam.ViewportSize
+	return math.clamp(math.min(vp.X / 1280, vp.Y / 720), 0.74, 1.35)
+end
+function U.MatchScale(gui: Instance)
+	local s = gui:FindFirstChild("AutoScale") :: UIScale?
+	if not s then
+		local n = Instance.new("UIScale")
+		n.Name = "AutoScale"
+		n.Parent = gui
+		s = n
+	end
+	table.insert(matchScaled, s)
+	;(s :: UIScale).Scale = matchScaleFor()
+end
 local function rescaleAll()
 	local v = scaleFor()
 	for _, s in scaled do
@@ -71,6 +96,77 @@ local function rescaleAll()
 			s.Scale = v
 		end
 	end
+	local m = matchScaleFor()
+	for _, s in matchScaled do
+		if s.Parent then
+			s.Scale = m
+		end
+	end
+end
+
+-- Instance builder: U.New("Frame", {Size = ..., Parent = ...}, {children})
+function U.New(className: string, props: { [string]: any }?, children: { Instance }?): any
+	local inst = Instance.new(className)
+	local parent = nil
+	for k, v in props or {} do
+		if k == "Parent" then
+			parent = v
+		else
+			(inst :: any)[k] = v
+		end
+	end
+	for _, c in children or {} do
+		c.Parent = inst
+	end
+	if inst:IsA("GuiObject") and (props == nil or props.BorderSizePixel == nil) then
+		(inst :: any).BorderSizePixel = 0
+	end
+	if parent then
+		inst.Parent = parent
+	end
+	return inst
+end
+
+function U.Corner(radius: UDim?): UICorner
+	return U.New("UICorner", { CornerRadius = radius or Theme.Corner })
+end
+
+function U.Stroke(color: Color3?, thickness: number?, transparency: number?): UIStroke
+	return U.New("UIStroke", {
+		Color = color or Theme.Color.PinkSoft,
+		Thickness = thickness or 1,
+		Transparency = transparency or 0.7,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	})
+end
+
+-- Plain label in the Theme style.
+function U.Label(props: { [string]: any }): TextLabel
+	local base = {
+		BackgroundTransparency = 1,
+		FontFace = Theme.Font.Bold,
+		TextColor3 = Theme.Color.White,
+		TextSize = 18,
+		Text = "",
+	}
+	for k, v in props do
+		base[k] = v
+	end
+	return U.New("TextLabel", base)
+end
+
+-- Dark translucent rounded panel.
+function U.Panel(props: { [string]: any }): Frame
+	local base = {
+		BackgroundColor3 = Theme.Color.Ink,
+		BackgroundTransparency = Theme.Transparency.Panel,
+	}
+	for k, v in props do
+		base[k] = v
+	end
+	local f = U.New("Frame", base)
+	U.Corner().Parent = f
+	return f
 end
 local camConn
 local function hookCamera()
@@ -137,27 +233,39 @@ function U.Sfx(key: string, pitch: number?)
 	return ok
 end
 
--- Toasts into HUD.Toasts (cloned from HUD.ToastTemplate).
+-- Toasts: small dark pills stacked in HUD.Toasts (top centre, under the match strip).
 function U.Toast(text: string, kind: string?)
 	local hud = U.PlayerGui():FindFirstChild("HUD")
 	if not hud then
 		return
 	end
-	local tmpl = hud:FindFirstChild("ToastTemplate") :: Frame?
 	local holder = hud:FindFirstChild("Toasts")
-	if not tmpl or not holder then
+	if not holder then
 		return
 	end
-	local t = tmpl:Clone()
-	t.Name = "Toast"
-	t.Visible = true
-	local lbl = t:FindFirstChild("Text") :: TextLabel
-	lbl.Text = text
+	local color = Theme.Color.White
 	if kind == "Error" then
-		lbl.TextColor3 = U.Colors.red
+		color = Theme.Color.Bad
 	elseif kind == "Reward" then
-		lbl.TextColor3 = Color3.fromRGB(150, 105, 20)
+		color = Theme.Color.PinkSoft
 	end
+	local t = U.Panel({
+		Name = "Toast",
+		Size = UDim2.fromOffset(0, 40),
+		AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundTransparency = 0.25,
+	})
+	U.New("UIPadding", { PaddingLeft = UDim.new(0, 18), PaddingRight = UDim.new(0, 18), Parent = t })
+	U.Label({
+		Name = "Text",
+		Size = UDim2.new(0, 0, 1, 0),
+		AutomaticSize = Enum.AutomaticSize.X,
+		Text = text,
+		TextSize = 18,
+		FontFace = Theme.Font.Body,
+		TextColor3 = color,
+		Parent = t,
+	})
 	t.LayoutOrder = math.floor(os.clock() * 100)
 	t.Parent = holder
 	local kids = 0
@@ -166,7 +274,7 @@ function U.Toast(text: string, kind: string?)
 			kids += 1
 		end
 	end
-	if kids > 3 then
+	if kids > 2 then
 		for _, c in holder:GetChildren() do
 			if c.Name == "Toast" and c ~= t then
 				c:Destroy()
@@ -174,7 +282,7 @@ function U.Toast(text: string, kind: string?)
 			end
 		end
 	end
-	task.delay(3.2, function()
+	task.delay(2.8, function()
 		if t.Parent then
 			t:Destroy()
 		end

@@ -33,6 +33,14 @@ local DEFINITIONS = {
 	{ name = "JoinQueue", class = "RemoteFunction" },
 	{ name = "ClaimDaily", class = "RemoteFunction" },
 	{ name = "GetProfile", class = "RemoteFunction" },
+	-- GetBadgeStatus() -> Result{data = {[badgeKey]=boolean}} (Agent L, Server.BadgeStatusService; Lead-approved)
+	{ name = "GetBadgeStatus", class = "RemoteFunction" },
+	-- Monetization v2 (Agent M, Server.MonetizationService; see CONTRACT section 8 "Monetization v2")
+	-- RequestRewardedAd() -> Result{data = {result: string, left: number}}  lobby only, server shows the ad
+	{ name = "RequestRewardedAd", class = "RemoteFunction" },
+	-- ShopAction(action, arg?) -> Result{data = ProfileView?}  BuyHandSkin | EquipHandSkin | BuyStarterPack |
+	--   SubscribeLabPass | ClaimLabPass
+	{ name = "ShopAction", class = "RemoteFunction" },
 }
 
 local Remotes = {}

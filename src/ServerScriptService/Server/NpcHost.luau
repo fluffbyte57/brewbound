@@ -14,6 +14,31 @@
 --                                   HumanoidDescription), robe/hat colour per seat, Humanoid.DisplayName =
 --                                   p.displayName. Parented to tbl.model.BotBodies as "Bot<seat>".
 --   NpcHost.RemoveBotBody(tbl, seatIndex) / NpcHost.ClearBotBodies(tbl)
+--
+-- SOLO BAR (Agent S) -- tbl.layout == "Bar" (Workspace.SoloBars.Solo<n>, see TableService)
+--   NpcHost.SpawnBarHost(barModel) -> Model?  clone of ServerStorage.HostNPC named "Host", SeatBootstrap
+--       removed, STANDING pose, HumanoidRootPart anchored at the bar's HostMark (facing the player).
+--       Rosie is also the solo opponent (bot participant in Seat2, userId -2, name Config.Solo.OPPONENT_NAME).
+--   NpcHost.HostDrink(tbl, flaskId, outcome)  outcome "success" | "fail" | "ko" | "skip". Rosie's visible
+--       drink, started the moment the server fires DrinkResult for userId -2: right arm reaches out, the
+--       picked counter flask floats into her hand (a 0.65-scale copy welded to "Right Arm", parented to
+--       Host as "HeldFlask"), she raises it to her mouth (Right Shoulder C0 + head tilt), holds 0.5 s,
+--       lowers it, the flask vanishes, then she reacts (bounce / wobble+gasp / slump onto the counter).
+--       Reaction starts at Config.Solo.HOST_DRINK_REACT_AT (1.75 s); all done by ~2.7 s < Config.Solo.DRINK_TIME.
+--   NpcHost.HostKnockout(tbl)   Rosie slumps over the counter (also used when a Mirror Tonic KOs her).
+--   NpcHost.ResetPose(tbl)      back to the standing pose (called by Setup at every match start).
+--   NpcHost.MarkPicked(tbl, flaskId, userId)  called the moment DrinkResult fires for a HUMAN drinker at a
+--       bar: the counter flask LiveFlasks.Flask<id> gets attribute PickedBy = userId and Hidden = true and
+--       is made invisible (parts Transparency 1, lights off). It is NOT destroyed (ClearFlasks removes
+--       it at the end of Settle), so clients can still read it.
+--   Counter flask attributes (every table, set at SpawnFlasks): FlaskId, Kind, ModelName (child of
+--       Shared.FlaskModels), LiquidColor (Color3), GlowColor (Color3); at bars also PickedBy / Hidden.
+--       CLIENT (Agent C): to show the flask in the player's own hands, on DrinkResult for the local
+--       userId clone Shared.FlaskModels[ModelName] and tint its "Liquid" part / "Glow" light with
+--       LiquidColor / GlowColor (works whether or not the counter copy is already hidden).
+--   Quips at a bar: Quip(tbl, cat) uses LINES["Solo"..cat] when it exists (SoloWelcome, SoloPicking...),
+--       plus Rosie's own lines RosieSuccess / RosieFail / RosieKO / RosieSkip and SoloPlayerWins /
+--       SoloRosieWins at GameOver.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local ServerStorage = game:GetService("ServerStorage")
@@ -96,6 +121,77 @@ NpcHost.LINES = {
 	Rematch = {
 		"Another round? My cauldron is still warm!",
 	},
+
+	-- Solo bar: one-on-one rival lines (Quip maps <Category> -> Solo<Category> at a bar).
+	SoloWelcome = {
+		"Just you and me tonight, darling! Pull up a stool. Mind the fizz.",
+		"A one-on-one? Splendid! I do love a rival with a sturdy stomach.",
+		"Welcome to my little bar! Same brews, same odds. Bravest sipper wins!",
+	},
+	SoloReveal = {
+		"Three fresh brews! Poured them myself. With only mild sparking.",
+		"Ooh, these smell like thunderstorms. Lovely.",
+		"Same flasks for both of us. I'd never cheat. I'm a scientist!",
+	},
+	SoloPicking = {
+		"Your pick, darling~ I'm choosing too. No peeking!",
+		"Tick tock! My cauldron and I are waiting.",
+		"Choose bravely! I certainly will. Probably.",
+	},
+	SoloSuccess = {
+		"Not a single hiccup! You're tougher than you look, darling.",
+		"Bottoms up and still standing! I'm impressed. A little jealous.",
+		"Splendid gulp! I'll have to try harder.",
+	},
+	SoloFail = {
+		"Ooh, steam from the ears! That's a seven on the Rosie scale.",
+		"A fizzle! Don't worry, it wears off. Mostly.",
+		"Hiccup! Your turn to look lilac, darling.",
+	},
+	SoloFascinating = {
+		"FASCINATING! Down for the count! This one's mine, darling~",
+		"FASCINATING! A full puffball! I'm writing that down in glitter pen.",
+	},
+	SoloSkip = {
+		"Skipping? Clever. Sneaky, but clever.",
+	},
+	SoloMirror = {
+		"A Mirror Tonic! Our tummies just swapped places. How rude. How scientific!",
+	},
+	SoloLateRound = {
+		"The brews get stronger from here. I may have sneezed into the cauldron. Twice.",
+	},
+	SoloRematch = {
+		"Again? Wonderful! Fresh brews coming right up!",
+	},
+	SoloPlayerWins = {
+		"You beat me fair and fizzy! Rematch? I insist.",
+		"Well brewed, darling! My notebook salutes you.",
+	},
+	SoloRosieWins = {
+		"Victory is mine! Very scientific. Another round?",
+		"The professor prevails! Don't pout, darling. Try again~",
+	},
+	RosieSuccess = {
+		"Mmm! Strawberries and lightning! Your turn, darling~",
+		"Delicious! Not a single spark out of place.",
+		"Ha! Smooth as a bubbling beaker!",
+	},
+	RosieFail = {
+		"Hic! Oh dear. That one had opinions.",
+		"Ooh, is my hat fizzing? My hat is fizzing.",
+		"Bleh! Too much newt. Note to self.",
+	},
+	RosieKO = {
+		"Oh my... the room is so... sparkly... You win this one, darling...",
+		"FASCINATING... I'll just... rest my eyes on the counter...",
+	},
+	SoloRosieWinsKO = {
+		"I'm down... but my points aren't! Victory... is... mine...",
+	},
+	RosieSkip = {
+		"I'll pass on that one. A professor knows her limits!",
+	},
 }
 
 local hosts = {} -- [tbl] = {model, animator, tracks}
@@ -148,12 +244,20 @@ local function loadTracks(entry)
 end
 
 function NpcHost.Setup(tbl)
-	if hosts[tbl] then return hosts[tbl] end
+	local existing = hosts[tbl]
+	if existing and (existing.model == nil or existing.model.Parent ~= nil) then
+		NpcHost.ResetPose(tbl)
+		return existing
+	end
 	local entry = { model = nil, animator = nil, tracks = {} }
 	hosts[tbl] = entry
 	local model = tbl.model and tbl.model:FindFirstChild("Host")
 	if not model then return entry end
 	entry.model = model
+	entry.bar = tbl.layout == "Bar"
+	entry.root = model:FindFirstChild("HumanoidRootPart")
+	entry.torso = model:FindFirstChild("Torso")
+	entry.home = entry.root and entry.root.CFrame
 	local hum = model:FindFirstChildOfClass("Humanoid")
 	entry.r6 = hum ~= nil and hum.RigType == Enum.HumanoidRigType.R6
 	if entry.r6 then
@@ -172,6 +276,13 @@ function NpcHost.Setup(tbl)
 		entry.rsRest = c0(entry.rs, "RestC0")
 		entry.lsRest = c0(entry.ls, "RestC0")
 		entry.neck0 = c0(entry.neck, "RestC0")
+		-- Bar (standing) slump bends at the hips: RootJoint + both hips.
+		entry.rootJoint = entry.root and entry.root:FindFirstChild("RootJoint")
+		entry.rj0 = entry.rootJoint and entry.rootJoint.C0
+		entry.rhip = torso and torso:FindFirstChild("Right Hip")
+		entry.lhip = torso and torso:FindFirstChild("Left Hip")
+		entry.rh0 = entry.rhip and entry.rhip.C0
+		entry.lh0 = entry.lhip and entry.lhip.C0
 	end
 	local controller = (not entry.r6) and (hum or model:FindFirstChildOfClass("AnimationController")) or nil
 	if controller then
@@ -200,6 +311,7 @@ end
 
 local function r6Gesture(entry, name)
 	if not (entry.rs and entry.ls) then return end
+	if entry.ko then return end
 	local info = TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 	local back = TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
 	entry.gestureId = (entry.gestureId or 0) + 1
@@ -245,7 +357,7 @@ function NpcHost._idleLoop(tbl, entry)
 	while hosts[tbl] == entry and model.Parent do
 		task.wait(rng:NextNumber(2.5, 5))
 		if hosts[tbl] ~= entry or not model.Parent then break end
-		if os.clock() >= (entry.busyUntil or 0) then
+		if os.clock() >= (entry.busyUntil or 0) and not entry.ko then
 			local roll = math.rad(rng:NextNumber(-9, 9))
 			local nod = math.rad(rng:NextNumber(-6, 4))
 			local yaw = math.rad(rng:NextNumber(-12, 12))
@@ -285,6 +397,9 @@ function NpcHost.Gasp(tbl)
 end
 
 function NpcHost.Quip(tbl, category: string)
+	if tbl.layout == "Bar" and NpcHost.LINES["Solo" .. tostring(category)] then
+		category = "Solo" .. category
+	end
 	local key, text = NpcHost.PickLine(category)
 	if not key then return end
 	local entry = hosts[tbl]
@@ -341,9 +456,15 @@ function NpcHost.SpawnFlasks(tbl, flasks)
 		local target = spawns:FindFirstChild("Flask" .. i)
 		if template and target then
 			local m = template:Clone()
+			if tbl.layout == "Bar" then
+				-- first-person bar: real-size flasks hide Rosie, so shrink them on the counter
+				local k = (Config.Solo and Config.Solo.FLASK_SCALE) or 0.65
+				pcall(function() m:ScaleTo(m:GetScale() * k) end)
+			end
 			m.Name = "Flask" .. i
 			m:SetAttribute("FlaskId", i)
 			m:SetAttribute("Kind", f.kind)
+			m:SetAttribute("ModelName", template.Name)
 			for _, d in m:GetDescendants() do
 				if d:IsA("BasePart") then
 					d.Anchored = true
@@ -352,6 +473,8 @@ function NpcHost.SpawnFlasks(tbl, flasks)
 			end
 			local liquid = m:FindFirstChild("Liquid", true)
 			local col, glow = liquidColor(f)
+			m:SetAttribute("LiquidColor", col)
+			m:SetAttribute("GlowColor", glow)
 			if liquid and liquid:IsA("BasePart") then
 				liquid.Color = col
 				local light = liquid:FindFirstChild("Glow") or liquid:FindFirstChildWhichIsA("Light")
@@ -586,6 +709,410 @@ function NpcHost.SpawnBotBody(tbl, p)
 		conn:Disconnect()
 	end)
 	return body
+end
+
+------------------------------------------------------------------------
+-- Solo bar: standing Rosie, her drink, reactions (Agent S)
+------------------------------------------------------------------------
+local HOLD_SCALE = 0.65
+local SLUMP_BEND = 70 -- degrees Rosie folds over the counter when knocked out
+local STAND_POSE = {
+	["Right Shoulder"] = CFrame.Angles(0, 0, math.rad(6)),
+	["Left Shoulder"] = CFrame.Angles(0, 0, math.rad(-6)),
+	["Right Hip"] = CFrame.new(),
+	["Left Hip"] = CFrame.new(),
+}
+
+local function restC0(j: Motor6D): CFrame
+	local v = j:GetAttribute("RestC0")
+	if typeof(v) ~= "CFrame" then
+		v = j.C0
+		j:SetAttribute("RestC0", v)
+	end
+	return v
+end
+
+-- Clone ServerStorage.HostNPC into a bar model as "Host", standing at HostMark.
+function NpcHost.SpawnBarHost(bar: Model): Model?
+	local template = ServerStorage:FindFirstChild("HostNPC")
+	if not bar or not template then return nil end
+	local old = bar:FindFirstChild("Host")
+	if old then old:Destroy() end
+	local host = template:Clone()
+	host.Name = "Host"
+	local boot = host:FindFirstChild("SeatBootstrap")
+	if boot then boot:Destroy() end
+	local torso = host:FindFirstChild("Torso")
+	if torso then
+		for name, rot in STAND_POSE do
+			local j = torso:FindFirstChild(name)
+			if j and j:IsA("Motor6D") then
+				j.C0 = restC0(j) * rot
+				j:SetAttribute("PoseC0", j.C0)
+			end
+		end
+		local neck = torso:FindFirstChild("Neck")
+		if neck and neck:IsA("Motor6D") then
+			neck.C0 = restC0(neck)
+		end
+	end
+	local hum = host:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.WalkSpeed = 0
+		hum.AutoRotate = false
+		hum.RequiresNeck = false
+		hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+		hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+		for _, st in { Enum.HumanoidStateType.Seated, Enum.HumanoidStateType.Jumping,
+			Enum.HumanoidStateType.FallingDown, Enum.HumanoidStateType.Ragdoll, Enum.HumanoidStateType.Climbing,
+			Enum.HumanoidStateType.Swimming, Enum.HumanoidStateType.Dead } do
+			pcall(hum.SetStateEnabled, hum, st, false)
+		end
+	end
+	for _, d in host:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.CanCollide = false
+			d.CanTouch = false
+		end
+	end
+	local root = host:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if root then root.Anchored = true end
+	local mark = bar:FindFirstChild("HostMark")
+	local cf: CFrame
+	if mark and mark:IsA("BasePart") then
+		cf = mark.CFrame
+	else
+		-- Fallback (template without HostMark): behind Seat2 / HostSeat, facing Seat1.
+		local s2 = bar:FindFirstChild("Seat2") or bar:FindFirstChild("HostSeat")
+		local s1 = bar:FindFirstChild("Seat1")
+		local at = (s2 and s2:IsA("BasePart")) and s2.Position + Vector3.new(0, 2.5, 0) or bar:GetPivot().Position
+		local look = (s1 and s1:IsA("BasePart")) and Vector3.new(s1.Position.X, at.Y, s1.Position.Z) or at + Vector3.new(0, 0, 1)
+		cf = CFrame.lookAt(at, look)
+	end
+	host:PivotTo(cf)
+	host:SetAttribute("Standing", true)
+	host.Parent = bar
+	return host
+end
+
+local function tween(inst: Instance, t: number, props, style: Enum.EasingStyle?, dir: Enum.EasingDirection?)
+	local tw = TweenService:Create(inst, TweenInfo.new(t, style or Enum.EasingStyle.Sine, dir or Enum.EasingDirection.InOut), props)
+	tw:Play()
+	return tw
+end
+
+local function hostEntry(tbl)
+	local entry = hosts[tbl]
+	if not entry or not entry.model or not entry.model.Parent or not entry.r6 then return nil end
+	if not (entry.torso and entry.rs and entry.ls and entry.neck and entry.rsRest and entry.neck0) then return nil end
+	return entry
+end
+
+local function dropHeld(entry)
+	local held = entry.model and entry.model:FindFirstChild("HeldFlask")
+	if held then held:Destroy() end
+end
+
+local function hideFlask(m: Instance)
+	if m:GetAttribute("Hidden") then return end
+	m:SetAttribute("Hidden", true)
+	for _, d in m:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Transparency = 1
+		elseif d:IsA("Decal") then
+			d.Transparency = 1
+		elseif d:IsA("Light") or d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") then
+			(d :: any).Enabled = false
+		end
+	end
+end
+
+-- Human drinker at a bar: take their flask off the counter (client shows it in their hands).
+function NpcHost.MarkPicked(tbl, flaskId: number, userId: number)
+	local folder = tbl.model and tbl.model:FindFirstChild("LiveFlasks")
+	local m = folder and folder:FindFirstChild("Flask" .. tostring(flaskId))
+	if not m then return end
+	m:SetAttribute("PickedBy", userId)
+	hideFlask(m)
+end
+
+function NpcHost.ResetPose(tbl)
+	local entry = hosts[tbl]
+	if not entry or not entry.model then return end
+	entry.gestureId = (entry.gestureId or 0) + 1
+	entry.drinkId = (entry.drinkId or 0) + 1
+	entry.ko = false
+	entry.busyUntil = 0
+	dropHeld(entry)
+	if entry.root and entry.home and entry.root.Anchored then entry.root.CFrame = entry.home end
+	if entry.rs and entry.rs0 then entry.rs.C0 = entry.rs0 end
+	if entry.ls and entry.ls0 then entry.ls.C0 = entry.ls0 end
+	if entry.neck and entry.neck0 then entry.neck.C0 = entry.neck0 end
+	if entry.rootJoint and entry.rj0 then entry.rootJoint.C0 = entry.rj0 end
+	if entry.rhip and entry.rh0 then entry.rhip.C0 = entry.rh0 end
+	if entry.lhip and entry.lh0 then entry.lhip.C0 = entry.lh0 end
+end
+
+local function buildHandFlask(src: Instance?, flaskId: number): Model?
+	local models = Shared:FindFirstChild("FlaskModels")
+	if not models then return nil end
+	local name = src and src:GetAttribute("ModelName") or FlaskCatalog.MODEL_NAMES[flaskId]
+	local template = models:FindFirstChild(tostring(name)) or models:FindFirstChild(FlaskCatalog.MODEL_NAMES[1])
+	if not template then return nil end
+	local m = template:Clone() :: Model
+	m.Name = "HeldFlask"
+	local col = src and src:GetAttribute("LiquidColor")
+	local glow = src and src:GetAttribute("GlowColor")
+	local liquid = m:FindFirstChild("Liquid", true)
+	if liquid and liquid:IsA("BasePart") and typeof(col) == "Color3" then
+		liquid.Color = col
+		local light = liquid:FindFirstChild("Glow") or liquid:FindFirstChildWhichIsA("Light")
+		if light and typeof(glow) == "Color3" then (light :: any).Color = glow end
+	end
+	for _, d in m:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Anchored = true
+			d.CanCollide = false
+			d.CanTouch = false
+			d.CanQuery = false
+			d.Massless = true
+		end
+	end
+	if not m.PrimaryPart then
+		m.PrimaryPart = m:FindFirstChildWhichIsA("BasePart")
+	end
+	return m
+end
+
+-- Arm / head world CFrames for a given joint C0 (deterministic: no need to wait for physics).
+local function shoulderPose(entry, yawDeg: number, pitchDeg: number): CFrame
+	return entry.rsRest * CFrame.Angles(0, math.rad(yawDeg), 0) * CFrame.Angles(0, 0, math.rad(pitchDeg))
+end
+local function armWorld(entry, c0: CFrame): CFrame
+	return entry.torso.CFrame * c0 * entry.rs.C1:Inverse()
+end
+local function headWorld(entry, neckC0: CFrame): CFrame
+	return entry.torso.CFrame * neckC0 * entry.neck.C1:Inverse()
+end
+-- Flask pivot in arm space: upright in the hand.
+local function uprightGrip(entry, armCF: CFrame): CFrame
+	local up = entry.torso.CFrame.UpVector
+	local look = entry.torso.CFrame.LookVector
+	local hand = (armCF * CFrame.new(0, -1.0, -0.15)).Position
+	local base = hand - up * 0.45
+	return armCF:Inverse() * CFrame.lookAt(base, base + look, up)
+end
+-- Flask pivot in arm space: neck pointing into Rosie's mouth.
+local function drinkGrip(entry, armCF: CFrame, headCF: CFrame): CFrame
+	local hand = (armCF * CFrame.new(0, -1.05, -0.1)).Position
+	local mouth = (headCF * CFrame.new(0, -0.2, -0.55)).Position
+	local up = (mouth - hand).Unit
+	local right = armCF.LookVector:Cross(up)
+	if right.Magnitude < 1e-3 then right = armCF.RightVector end
+	right = right.Unit
+	local back = right:Cross(up).Unit
+	return armCF:Inverse() * CFrame.fromMatrix(hand - up * 0.15, right, up, back)
+end
+
+local function slump(entry)
+	entry.ko = true
+	entry.busyUntil = math.huge
+	entry.gestureId = (entry.gestureId or 0) + 1
+	dropHeld(entry)
+	local info = TweenInfo.new(0.9, Enum.EasingStyle.Bounce, Enum.EasingDirection.Out)
+	if entry.root and entry.home and entry.root.Anchored then entry.root.CFrame = entry.home end
+	local rj = entry.rootJoint
+	if rj and entry.rj0 and entry.rhip and entry.lhip and entry.rh0 and entry.lh0 then
+		-- Fold forward at the hips (legs stay planted) and flop over the counter.
+		local bend = CFrame.new(0, -1, 0) * CFrame.Angles(math.rad(-SLUMP_BEND), 0, math.rad(5)) * CFrame.new(0, 1, 0)
+		tweenC0(rj, info, bend * rj.C1)
+		tweenC0(entry.rhip, info, bend:Inverse() * entry.rh0)
+		tweenC0(entry.lhip, info, bend:Inverse() * entry.lh0)
+	end
+	-- Arms flung forward across the bar top, head lolling to one side.
+	tweenC0(entry.rs, info, entry.rsRest * CFrame.Angles(0, math.rad(-12), 0) * CFrame.Angles(0, 0, math.rad(150)))
+	tweenC0(entry.ls, info, entry.lsRest * CFrame.Angles(0, math.rad(12), 0) * CFrame.Angles(0, 0, math.rad(-150)))
+	tweenC0(entry.neck, info, entry.neck0 * CFrame.Angles(math.rad(12), math.rad(28), 0))
+end
+
+local function react(entry, outcome: string, alive)
+	if outcome == "ko" then
+		slump(entry)
+		return
+	end
+	local root, home = entry.root, entry.home
+	local canMove = root ~= nil and home ~= nil and root.Anchored
+	if outcome == "success" then
+		-- Happy bounce, both arms up.
+		entry.busyUntil = os.clock() + 1.3
+		tween(entry.rs, 0.2, { C0 = entry.rsRest * CFrame.Angles(0, 0, math.rad(155)) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+		tween(entry.ls, 0.2, { C0 = entry.lsRest * CFrame.Angles(0, 0, math.rad(-155)) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+		tween(entry.neck, 0.2, { C0 = entry.neck0 * CFrame.Angles(math.rad(-8), 0, 0) })
+		for _ = 1, 2 do
+			if canMove then tween(root, 0.14, { CFrame = home + Vector3.new(0, 0.55, 0) }, Enum.EasingStyle.Quad, Enum.EasingDirection.Out) end
+			task.wait(0.14)
+			if not alive() then return end
+			if canMove then tween(root, 0.14, { CFrame = home }, Enum.EasingStyle.Quad, Enum.EasingDirection.In) end
+			task.wait(0.16)
+			if not alive() then return end
+		end
+	else
+		-- Fail: hands up in surprise + a woozy wobble from the feet.
+		entry.busyUntil = os.clock() + 1.5
+		tween(entry.rs, 0.22, { C0 = entry.rsRest * CFrame.Angles(0, 0, math.rad(140)) * CFrame.Angles(math.rad(-15), 0, 0) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+		tween(entry.ls, 0.22, { C0 = entry.lsRest * CFrame.Angles(0, 0, math.rad(-140)) * CFrame.Angles(math.rad(-15), 0, 0) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+		tween(entry.neck, 0.22, { C0 = entry.neck0 * CFrame.Angles(math.rad(-12), 0, 0) })
+		for _, a in { 9, -8, 6, -4, 0 } do
+			if canMove then
+				tween(root, 0.16, { CFrame = home * CFrame.new(0, -3, 0) * CFrame.Angles(0, 0, math.rad(a)) * CFrame.new(0, 3, 0) })
+			end
+			task.wait(0.16)
+			if not alive() then return end
+		end
+	end
+	tween(entry.rs, 0.35, { C0 = entry.rs0 })
+	tween(entry.ls, 0.35, { C0 = entry.ls0 })
+	tween(entry.neck, 0.35, { C0 = entry.neck0 })
+	if canMove then tween(root, 0.2, { CFrame = home }) end
+end
+
+-- Rosie drinks flask `flaskId` (see header). outcome: "success" | "fail" | "ko" | "skip".
+function NpcHost.HostDrink(tbl, flaskId: number?, outcome: string)
+	local entry = hostEntry(tbl)
+	if not entry or entry.ko then return end
+	entry.drinkId = (entry.drinkId or 0) + 1
+	entry.gestureId = (entry.gestureId or 0) + 1 -- cancel pending gestures
+	local myId = entry.drinkId
+	-- k = slow-motion factor for Studio inspection only (DevHooks "DrinkSlowMo"); 1 in live games.
+	local k = math.max(1, tonumber(NpcHost.DrinkSlowMo) or 1)
+	local reactAt = ((Config.Solo and Config.Solo.HOST_DRINK_REACT_AT) or 1.75) * k
+	entry.busyUntil = os.clock() + reactAt + 1.5
+	local model = entry.model
+	local function alive()
+		return entry.drinkId == myId and model.Parent ~= nil
+	end
+	dropHeld(entry)
+	if outcome == "skip" or not flaskId or flaskId == 0 then
+		entry.busyUntil = 0
+		r6Gesture(entry, "Host_Wave")
+		return
+	end
+	local folder = tbl.model and tbl.model:FindFirstChild("LiveFlasks")
+	local src = folder and folder:FindFirstChild("Flask" .. flaskId)
+	if src then src:SetAttribute("PickedBy", (Config.Solo and Config.Solo.OPPONENT_USER_ID) or -2) end
+	local t0 = os.clock()
+	task.spawn(function()
+		-- 1. Reach toward the picked flask, glance down at it.
+		local fromCF = (src and src:IsA("Model")) and src:GetPivot() or (entry.torso.CFrame * CFrame.new(0, -1, -2))
+		local d = entry.torso.CFrame:PointToObjectSpace(fromCF.Position)
+		local yaw = math.clamp(math.deg(math.atan2(-(d.X - 1), -d.Z)), -35, 50)
+		local reachC0 = shoulderPose(entry, yaw, 95)
+		tween(entry.rs, 0.3 * k, { C0 = reachC0 }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+		tween(entry.neck, 0.3 * k, { C0 = entry.neck0 * CFrame.Angles(math.rad(10), 0, 0) })
+		task.wait(0.1 * k)
+		if not alive() then return end
+
+		-- 2. The counter flask lifts and floats into her hand (shrinking to hand size).
+		local held = buildHandFlask(src, flaskId)
+		if src then hideFlask(src) end
+		local weld: Weld? = nil
+		local liquid: BasePart? = nil
+		if held and held.PrimaryPart then
+			local base = held.PrimaryPart :: BasePart
+			local armReach = armWorld(entry, reachC0)
+			local gripUp = uprightGrip(entry, armReach)
+			local toCF = armReach * gripUp
+			held:PivotTo(fromCF)
+			held.Parent = model
+			local alpha = Instance.new("NumberValue")
+			local conn = alpha.Changed:Connect(function(a)
+				if held.Parent then
+					held:ScaleTo(1 + (HOLD_SCALE - 1) * a)
+					held:PivotTo(fromCF:Lerp(toCF, a) + Vector3.new(0, math.sin(a * math.pi) * 0.6, 0))
+				end
+			end)
+			local tw = tween(alpha, 0.35 * k, { Value = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+			tw.Completed:Wait()
+			conn:Disconnect()
+			alpha:Destroy()
+			if not alive() or not held.Parent then
+				if held.Parent then held:Destroy() end
+				return
+			end
+			held:ScaleTo(HOLD_SCALE)
+			held:PivotTo(toCF)
+			for _, p in held:GetDescendants() do
+				if p:IsA("BasePart") and p ~= base then
+					local wc = Instance.new("WeldConstraint")
+					wc.Part0 = base
+					wc.Part1 = p
+					wc.Parent = p
+				end
+			end
+			local arm = model:FindFirstChild("Right Arm") :: BasePart?
+			if arm then
+				weld = Instance.new("Weld")
+				weld.Part0 = arm
+				weld.Part1 = base
+				weld.C0 = gripUp
+				weld.C1 = base.PivotOffset
+				weld.Parent = base
+				for _, p in held:GetDescendants() do
+					if p:IsA("BasePart") then p.Anchored = false end
+				end
+			end
+			local l = held:FindFirstChild("Liquid", true)
+			liquid = (l and l:IsA("BasePart")) and l or nil
+		else
+			task.wait(0.35 * k)
+			if not alive() then return end
+		end
+
+		-- 3. Raise to the mouth (uncorked), head tilts back.
+		local drinkC0 = shoulderPose(entry, 22, 128)
+		local neckBack = entry.neck0 * CFrame.Angles(math.rad(-18), 0, 0)
+		if held then
+			local cork = held:FindFirstChild("Cork", true)
+			if cork then cork:Destroy() end
+		end
+		tween(entry.rs, 0.45 * k, { C0 = drinkC0 })
+		tween(entry.neck, 0.45 * k, { C0 = neckBack })
+		if weld then
+			local gripDrink = drinkGrip(entry, armWorld(entry, drinkC0), headWorld(entry, neckBack))
+			tween(weld, 0.45 * k, { C0 = gripDrink })
+		end
+		task.wait(0.45 * k)
+		if not alive() then return end
+
+		-- 4. Hold ~0.5 s while the brew drains.
+		if liquid then
+			tween(liquid, 0.5 * k, { Transparency = 0.9 })
+			local light = liquid:FindFirstChildWhichIsA("Light")
+			if light then tween(light, 0.5 * k, { Brightness = 0 }) end
+		end
+		task.wait(0.5 * k)
+		if not alive() then return end
+
+		-- 5. Lower; the empty flask vanishes.
+		tween(entry.rs, 0.35 * k, { C0 = entry.rs0 })
+		tween(entry.neck, 0.35 * k, { C0 = entry.neck0 })
+		task.wait(0.15 * k)
+		dropHeld(entry)
+		local rest = reactAt - (os.clock() - t0)
+		if rest > 0 then task.wait(rest) end
+		if not alive() then return end
+
+		-- 6. Reaction.
+		react(entry, outcome, alive)
+	end)
+end
+
+-- Rosie is knocked out outside her own drink (e.g. by the player's Mirror Tonic).
+function NpcHost.HostKnockout(tbl)
+	local entry = hostEntry(tbl)
+	if not entry or entry.ko then return end
+	entry.drinkId = (entry.drinkId or 0) + 1
+	slump(entry)
 end
 
 function NpcHost.Teardown(tbl)

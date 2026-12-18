@@ -1,4 +1,4 @@
--- Client.SelectionController (owner: Agent D, client feel)
+-- Client.SelectionController (owner: Agent C, client match; was Agent D)
 -- Flask picking. TableContext (Shared.InputContexts) is enabled only while: seated, not knocked out,
 -- table state == "Picking", and this player has not committed (pick or skip) this round.
 --   SelectPrev / SelectNext : cycle highlight across flasks 1..3
@@ -33,11 +33,12 @@ local Config = require(Shared:WaitForChild("Config"))
 
 local SelectionController = {}
 
+local Theme = require(Shared:WaitForChild("Theme"))
 local FLASK_COUNT = Config.Flask.COUNT
-local SELECT_COLOR = Color3.fromRGB(255, 221, 120)
-local HOVER_COLOR = Color3.fromRGB(180, 230, 255)
-local LOCKED_COLOR = Color3.fromRGB(140, 255, 160)
-local STEADY_COLOR = Color3.fromRGB(120, 200, 255)
+local SELECT_COLOR = Theme.Color.Pink
+local HOVER_COLOR = Theme.Color.PinkSoft
+local LOCKED_COLOR = Theme.Color.White
+local STEADY_COLOR = Theme.Color.PinkSoft
 
 local changed = Instance.new("BindableEvent")
 SelectionController.Changed = changed.Event
@@ -133,6 +134,11 @@ function SelectionController.GetFlaskModels(): { [number]: Model }
 end
 
 local function flaskAtViewport(pos: Vector2): number?
+	return SelectionController.FlaskAtViewport(pos)
+end
+
+-- Public: flask slot under a viewport point (raycast on the flask models, forgiving fallback).
+function SelectionController.FlaskAtViewport(pos: Vector2): number?
 	local cam = workspace.CurrentCamera
 	if not cam then return nil end
 	local models = SelectionController.GetFlaskModels()
@@ -369,8 +375,8 @@ function SelectionController.Init()
 		h.Parent = script
 		return h
 	end
-	selectHL = makeHL("BrewSelectHighlight", SELECT_COLOR, 0.65)
-	hoverHL = makeHL("BrewHoverHighlight", HOVER_COLOR, 0.88)
+	selectHL = makeHL("BrewSelectHighlight", SELECT_COLOR, 0.8)
+	hoverHL = makeHL("BrewHoverHighlight", HOVER_COLOR, 0.92)
 end
 
 function SelectionController.Start()

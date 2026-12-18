@@ -1,8 +1,10 @@
--- Client.CameraController (owner: Agent D, client feel)
--- Scriptable seat camera at the table's CamPoints.Seat<k>, free-look clamped to
--- +-Config.Camera.YAW_LIMIT yaw / +-PITCH_LIMIT pitch (right-mouse drag, right stick, touch drag).
--- Cinematics (TweenService, each one cancels the previous): reveal dolly toward RevealCam,
--- drinker face cuts + push-in during DrinkReveal, FOV punch on results, back to seat.
+-- Client.CameraController (owner: Agent C, client match; was Agent D)
+-- True first person while seated: Scriptable camera at the table's CamPoints.Seat<k> (Solo bars live in
+-- Workspace.SoloBars, regular tables in Workspace.Tables), free-look clamped to
+-- +-Config.Camera.YAW_LIMIT yaw / +-PITCH_LIMIT pitch (right-mouse drag, right stick, touch drag) plus a
+-- subtle look-toward-cursor drift on mouse. The local character is hidden; HandsController draws the
+-- viewmodel arms and adds its drink tilt through GetCameraOffset. No automatic cuts to other drinkers:
+-- the view stays in your seat for the whole match (cinematic API below kept for KO / spectate use).
 --
 -- PUBLIC API (call after Init):
 --   CameraController.ClampLook(yaw, pitch, yawLimit?, pitchLimit?) -> yaw, pitch   (pure, degrees)
@@ -18,6 +20,7 @@
 --   CameraController.FovPunch(deltaFov, duration?), SetFov(fov, duration?)
 --   CameraController.HoldFor(seconds)   ignore remote-driven cuts for a while (0 releases)
 --   CameraController.IsActive() -> boolean          our Scriptable camera is driving
+--   CameraController.IsFirstPerson() -> boolean     driving from our own seat (not spectating / cinematic)
 --   CameraController.ModeChanged : RBXScriptSignal (mode: "Off"|"Home"|"Cinematic")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -80,15 +83,42 @@ end
 ------------------------------------------------------------------------
 -- Table helpers
 ------------------------------------------------------------------------
+local modelCache: { [string]: Model } = {}
 function CameraController.GetTableModel(): Model?
-	local tables = workspace:FindFirstChild("Tables")
-	if not tables then return nil end
 	local id = tableInfo.tableId
 	if (id == nil or id == "") and player then
 		id = player:GetAttribute("TableId")
 	end
 	if type(id) ~= "string" or id == "" then return nil end
-	return tables:FindFirstChild(id) :: Model?
+	local cached = modelCache[id]
+	if cached and cached.Parent then return cached end
+	for _, folderName in { "Tables", "SoloBars" } do
+		local f = workspace:FindFirstChild(folderName)
+		local m = f and f:FindFirstChild(id)
+		if m and m:IsA("Model") then
+			modelCache[id] = m
+			return m
+		end
+	end
+	-- fallback: any top-level folder holding a model tagged with this TableId
+	for _, f in workspace:GetChildren() do
+		if f:IsA("Folder") then
+			for _, m in f:GetChildren() do
+				if m:IsA("Model") and m:GetAttribute("TableId") == id then
+					modelCache[id] = m
+					return m
+				end
+			end
+		end
+	end
+	return nil
+end
+
+-- "Bar" for the Solo bar (one-on-one with Rosie), otherwise "Round".
+function CameraController.GetLayout(): string
+	local m = CameraController.GetTableModel()
+	local l = m and m:GetAttribute("Layout")
+	return type(l) == "string" and l or "Round"
 end
 
 function CameraController.GetTableInfo()
@@ -251,6 +281,10 @@ function CameraController.IsActive(): boolean
 	return mode ~= "Off"
 end
 
+function CameraController.IsFirstPerson(): boolean
+	return mode == "Home" and homeOverride == nil and seatHome ~= nil
+end
+
 function CameraController.GetMode(): string
 	return mode
 end
@@ -377,17 +411,46 @@ local function readLook(dt: number)
 	yaw, pitch = CameraController.ClampLook(yaw + dy, pitch + dp)
 end
 
-local EffectsMod = nil
-local function effectsOffset(): CFrame
-	if EffectsMod == nil then
-		local inst = script.Parent:FindFirstChild("EffectsController")
-		local ok, m = pcall(require, inst)
-		EffectsMod = (ok and type(m) == "table") and m or false
+-- Subtle look-toward-cursor drift (mouse only, not while dragging): a few degrees toward where the
+-- pointer is, so the seat view feels alive without locking the cursor needed to click flasks.
+local DRIFT_YAW, DRIFT_PITCH = 4, 2.5
+local driftYaw, driftPitch = 0, 0
+local function updateDrift(dt: number)
+	local ty, tp = 0, 0
+	if camera and not mouseLooking and UserInputService.PreferredInput == Enum.PreferredInput.KeyboardAndMouse
+		and player and player:GetAttribute("ReducedMotion") ~= true then
+		local vp = camera.ViewportSize
+		local m = UserInputService:GetMouseLocation()
+		if vp.X > 0 and vp.Y > 0 then
+			local nx = math.clamp(m.X / vp.X * 2 - 1, -1, 1)
+			local ny = math.clamp(m.Y / vp.Y * 2 - 1, -1, 1)
+			ty, tp = -nx * DRIFT_YAW, -ny * DRIFT_PITCH
+		end
 	end
-	if EffectsMod and EffectsMod.GetCameraOffset then
-		return EffectsMod.GetCameraOffset()
+	local k = math.min(dt * 3, 1)
+	driftYaw += (ty - driftYaw) * k
+	driftPitch += (tp - driftPitch) * k
+end
+
+local offsetMods: { [string]: any } = {}
+local function offsetFrom(name: string): CFrame
+	local m = offsetMods[name]
+	if m == nil then
+		local inst = script.Parent:FindFirstChild(name)
+		local ok, r = false, nil
+		if inst then ok, r = pcall(require, inst) end
+		m = (ok and type(r) == "table") and r or false
+		offsetMods[name] = m
+	end
+	if m and m.GetCameraOffset then
+		local ok, cf = pcall(m.GetCameraOffset)
+		if ok and typeof(cf) == "CFrame" then return cf end
 	end
 	return CFrame.identity
+end
+
+local function effectsOffset(): CFrame
+	return offsetFrom("EffectsController") * offsetFrom("HandsController")
 end
 
 -- Hide whichever body the camera sits inside (seat cam = own head; spectating a seat = that
@@ -436,7 +499,8 @@ local seatRetry = 0
 local refreshSeat -- forward (retries itself)
 
 local function updateSelfHidden()
-	local m = nearestBodyToCamera()
+	-- first person in our own seat: always hide our own body (hands are a separate viewmodel)
+	local m = if homeOverride == nil and seatHome ~= nil and player then player.Character else nearestBodyToCamera()
 	if m ~= hiddenModel then
 		clearHidden()
 		hiddenModel = m
@@ -459,9 +523,11 @@ local function step(dt: number)
 	local base: CFrame
 	if mode == "Home" then
 		readLook(dt)
+		updateDrift(dt)
 		local home = currentHome()
 		if not home then return end
-		base = CameraController.ComposeLook(home, yaw, pitch)
+		local y, p = CameraController.ClampLook(yaw + driftYaw, pitch + driftPitch)
+		base = CameraController.ComposeLook(home, y, p)
 		proxy.Value = base
 	else
 		base = proxy.Value
@@ -524,33 +590,22 @@ local function onTableState(tableId, state, endsAt, info)
 	tableInfo.endsAt = endsAt
 	tableInfo.info = info
 	if mode == "Off" or isHeld() then return end
-	if state == "Reveal" then
-		CameraController.PlayReveal()
-	elseif state == "Picking" then
-		CameraController.ReturnHome(0.6)
-	elseif state == "DrinkReveal" then
-		local uid = type(info) == "table" and info.drinkerUserId
-		local s = type(uid) == "number" and CameraController.GetSeatForUser(uid)
-		if s then CameraController.CutToDrinker(s) end
-	elseif state == "Settle" or state == "Waiting" or state == "Intro" then
-		CameraController.ReturnHome(0.8)
-	elseif state == "GameOver" then
-		local ov = CameraController.GetCamPointCFrame("Overview")
-		if ov then CameraController.PlayTo(ov, 2, Enum.EasingStyle.Sine) end
+	-- First person stays in the seat all match: only recover from any leftover cinematic.
+	if mode == "Cinematic" and (state == "Picking" or state == "Intro" or state == "Waiting" or state == "Reveal") then
+		CameraController.ReturnHome(0.5)
 	end
 end
 
-local function onDrinkResult(tableId, userId, _flaskId, success, _pointsDelta, _gauge, _cap, knockedOut, _effect)
+local function onDrinkResult(tableId, userId, flaskId, success, _pointsDelta, _gauge, _cap, knockedOut, _effect)
 	if tableId ~= tableInfo.tableId or mode == "Off" or isHeld() then return end
-	if type(userId) ~= "number" then return end
-	local s = CameraController.GetSeatForUser(userId)
-	if s then CameraController.CutToDrinker(s) end
-	if knockedOut then return end -- EffectsController runs the KO replay
-	if success then
-		CameraController.FovPunch(-7, 0.5)
-	else
-		CameraController.FovPunch(9, 0.6)
-	end
+	if not player or userId ~= player.UserId or knockedOut or flaskId == 0 then return end
+	-- tiny FOV beat on our own result, timed with the drink animation's reveal
+	local Hands = offsetMods.HandsController
+	local delay = (Hands and Hands.GetRevealDelay) and Hands.GetRevealDelay(userId, flaskId) or 0
+	task.delay(delay, function()
+		if player and player:GetAttribute("ReducedMotion") == true then return end
+		CameraController.FovPunch(success and -4 or 5, 0.5)
+	end)
 end
 
 function CameraController.Init()

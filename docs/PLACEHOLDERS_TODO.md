@@ -48,3 +48,14 @@ Badges are free to create (the first few each day), and each needs a 512×512 ic
 - Test in Studio: purchases use test Robux, and no real charge is made.
 - Ranked tables ignore every pass, which is intended.
 - Nothing sold is random, so the PolicyService paid-random-item rules don't apply. `MonetizationService.ArePaidRandomItemsRestricted` exists in case random items are ever added.
+
+## Monetization v2 (DONE 2026-12-18)
+
+- Developer products (Managed Pricing on for all 14 products): Starter Pack (3747547406, 99), Velvet Night Sleeves (3747547477, 35), Candy Stripe Sleeves (3747547549, 49), Starlight Sleeves (3747547617, 75), Gilded Sleeves (3747547665, 150).
+- Lab Pass subscription: `EXP-6526044956914745913`, 149 Robux a month. Showed **Inactive** right after creation; check that it turns Active once its icon (`docs/icons/lab_pass.png`) passes moderation.
+- Rewarded-ad free revive (5 per day, reward = Revive product 3746885353): coded, but **ads are off until the game is eligible**. Owner-only steps:
+  1. ID-verify the experience/community owner (13+).
+  2. Make the experience public.
+  3. Complete the content rating questionnaire (no romance, strong language, free-form UGC or private hangouts).
+  4. Reach 2,000 monthly unique visitors.
+  5. Then Creator Hub > Monetization > Ads > Settings: turn on Rewarded Video serving. Optionally create a placement and put its ID in `Config.Ads.REVIVE_PLACEMENT_ID`.

@@ -12,6 +12,10 @@
 -- tbl fields used: id, model?, mode, rules{rounds, specials}, seats[1..6], state, round,
 --   firstSeat, rng, flasks, timeScale (1), silent (tests), allowBotsOnly (tests),
 --   recordRolls (tests -> tbl.rollLog), aborted, rematchVotes, GetAudience().
+--   layout ("Round" | "Bar"): at a Solo bar (tbl.layout == "Bar", 2 participants: the player in
+--   seat 1, Rosie bot in seat 2) DrinkReveal uses Config.Solo.DRINK_TIME per drinker, Rosie's drink is
+--   animated (NpcHost.HostDrink), a human's picked counter flask is hidden (NpcHost.MarkPicked), quips
+--   use the Solo/Rosie line sets. TableState info also carries `layout`.
 local HttpService = game:GetService("HttpService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -131,6 +135,7 @@ local function setState(tbl, state: string, duration: number, drinkerUserId: num
 		mode = tbl.mode,
 		seats = seatsInfo(tbl),
 		drinkerUserId = drinkerUserId,
+		layout = tbl.layout or "Round",
 	})
 end
 RoundStateMachine.SetState = setState
@@ -210,7 +215,9 @@ function RoundStateMachine.BuildStandings(tbl)
 			table.insert(rows, { p = p, final = GaugeService.FinalPoints(p) })
 		end
 	end
+	local duel = tbl.layout == "Bar" -- 1v1 vs Rosie: whoever stays standing wins outright
 	table.sort(rows, function(a, b)
+		if duel and a.p.knockedOut ~= b.p.knockedOut then return not a.p.knockedOut end
 		if a.final ~= b.final then return a.final > b.final end
 		if a.p.knockedOut ~= b.p.knockedOut then return not a.p.knockedOut end
 		if a.p.gauge ~= b.p.gauge then return a.p.gauge < b.p.gauge end
@@ -358,6 +365,18 @@ local function specialSlot(flasks): number
 	return 0
 end
 
+-- FlaskRng.Generate + the Solo bar Mirror switch (Config.Solo.MIRROR_ENABLED = false turns a
+-- Mirror Tonic into an Antidote at bars; same certain-flask stats).
+local function generateFlasks(tbl, round, specials)
+	local flasks = FlaskRng.Generate(tbl.rng, round, specials)
+	if tbl.layout == "Bar" and Config.Solo and Config.Solo.MIRROR_ENABLED == false then
+		for _, f in flasks do
+			if f.kind == "Mirror" then f.kind = "Antidote" end
+		end
+	end
+	return flasks
+end
+
 local function beginRound(tbl)
 	for _, p in participants(tbl) do
 		p.activeEffect = p.pendingEffect
@@ -428,12 +447,61 @@ local function runPicking(tbl)
 	end
 end
 
+-- Solo bar: Rosie's drink animation / the human's flask leaving the counter, and rival quips.
+local function barDrinkFx(tbl, p, pick, flask, success, res)
+	if not tbl.model then return end
+	local reactAt = Config.Solo.HOST_DRINK_REACT_AT
+	if p.isBot then
+		local outcome = res.knockedOut and "ko" or (success and "success" or "fail")
+		pcall(NpcHost.HostDrink, tbl, pick, outcome)
+		local cat
+		if res.knockedOut then
+			cat = "RosieKO"
+		elseif res.mirrorKO then
+			cat = "Fascinating"
+		elseif flask.kind == "Mirror" then
+			cat = "Mirror"
+		elseif flask.kind == "Antidote" then
+			cat = "RosieSuccess"
+		else
+			cat = success and "RosieSuccess" or "RosieFail"
+		end
+		task.delay(reactAt, function()
+			if tbl.aborted then return end
+			if res.mirrorKO then pcall(NpcHost.Gasp, tbl) end
+			local chance = 0.75
+			if res.knockedOut or res.mirrorKO then chance = nil end -- always say KO lines
+			quip(tbl, cat, chance)
+		end)
+	else
+		pcall(NpcHost.MarkPicked, tbl, pick, p.userId)
+		if res.knockedOut then
+			pcall(NpcHost.Gasp, tbl)
+			quip(tbl, "Fascinating")
+		elseif res.mirrorKO then
+			-- The player's Mirror Tonic knocked Rosie out.
+			pcall(NpcHost.HostKnockout, tbl)
+			quip(tbl, "RosieKO")
+		elseif flask.kind ~= "Normal" then
+			quip(tbl, flask.kind, 0.8)
+		else
+			quip(tbl, success and "Success" or "Fail", 0.6)
+		end
+	end
+end
+
 local function resolveDrinker(tbl, p)
+	local bar = tbl.layout == "Bar"
 	local pick = p.pick or FlaskRng.LowestToxicityId(tbl.flasks)
 	if pick == 0 and p.skipsLeft > 0 then
 		local res = GaugeService.ApplySkip(p)
 		fireAll(tbl, "DrinkResult", tbl.id, p.userId, 0, true, 0, res.gauge, res.cap, false, nil)
-		quip(tbl, "Skip", QUIP_CHANCE)
+		if bar and p.isBot then
+			pcall(NpcHost.HostDrink, tbl, 0, "skip")
+			quip(tbl, "RosieSkip", 0.8)
+		else
+			quip(tbl, "Skip", QUIP_CHANCE)
+		end
 		return
 	elseif pick == 0 then
 		pick = FlaskRng.LowestToxicityId(tbl.flasks)
@@ -453,6 +521,10 @@ local function resolveDrinker(tbl, p)
 		-- Neighbour's gauge changed too: send them a 0-point update so UIs refresh.
 		local q = res.mirrorWith
 		fireAll(tbl, "DrinkResult", tbl.id, q.userId, pick, true, 0, q.gauge, q.cap, q.knockedOut, nil)
+	end
+	if bar then
+		barDrinkFx(tbl, p, pick, flask, success, res)
+		return
 	end
 	if res.knockedOut or res.mirrorKO then
 		if tbl.model then pcall(NpcHost.Gasp, tbl) end
@@ -475,6 +547,9 @@ local function runDrinkReveal(tbl)
 		end
 	end
 	local per = Config.Round.DRINK_TIME_PER_PLAYER
+	if tbl.layout == "Bar" and Config.Solo and Config.Solo.DRINK_TIME then
+		per = Config.Solo.DRINK_TIME
+	end
 	setState(tbl, "DrinkReveal", math.max(per * #order, per))
 	for _, p in order do
 		if tbl.aborted then return end
@@ -504,7 +579,7 @@ local function runSettle(tbl)
 		winner.points += Config.Round.LAST_STANDING_BONUS
 		winner.lastStanding = true
 		GaugeService.Sync(winner)
-		quip(tbl, "LastStanding")
+		if tbl.layout ~= "Bar" then quip(tbl, "LastStanding") end -- bar: GameOver line follows
 		return true
 	elseif #alive == 0 then
 		return true
@@ -601,8 +676,8 @@ function RoundStateMachine.RunMatch(tbl)
 		tbl.round = round
 		beginRound(tbl)
 
-		tbl.flasks = tbl.nextFlasks or FlaskRng.Generate(tbl.rng, round, specials)
-		tbl.nextFlasks = (round < tbl.maxRounds) and FlaskRng.Generate(tbl.rng, round + 1, specials) or nil
+		tbl.flasks = tbl.nextFlasks or generateFlasks(tbl, round, specials)
+		tbl.nextFlasks = (round < tbl.maxRounds) and generateFlasks(tbl, round + 1, specials) or nil
 		local nextSlot = specialSlot(tbl.nextFlasks)
 		for _, p in participants(tbl) do
 			if p.player and typeof(p.player) == "Instance" then
@@ -650,7 +725,16 @@ function RoundStateMachine.RunMatch(tbl)
 	if tbl.onMatchEnded then
 		pcall(tbl.onMatchEnded, tbl, standings)
 	end
-	quip(tbl, "GameOver")
+	if tbl.layout == "Bar" and standings[1] then
+		local top = standings[1]
+		if (top.userId or 0) > 0 then
+			quip(tbl, "SoloPlayerWins")
+		else
+			quip(tbl, top.knockedOut and "SoloRosieWinsKO" or "SoloRosieWins")
+		end
+	else
+		quip(tbl, "GameOver")
+	end
 	if not tbl.aborted then
 		waitPhase(tbl, function()
 			for _, p in participants(tbl) do

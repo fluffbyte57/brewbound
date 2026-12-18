@@ -27,6 +27,23 @@ Config.Table = {
 	BOT_NAMES = { "Apprentice Pip", "Apprentice Bramble", "Apprentice Wick", "Apprentice Sorrel", "Apprentice Tansy", "Apprentice Nib" },
 }
 
+-- Solo = one-on-one vs Rosie at a private bar (ServerStorage.SoloBarTemplate cloned into
+-- Workspace.SoloBars as "Solo<n>" at x = BAR_X0 - BAR_SPACING*(n-1)). Added by Agent S.
+Config.Solo = {
+	OPPONENT_NAME = "Rosie",
+	OPPONENT_PERSONALITY = "Balanced", -- BotBrain personality (same rules, same odds, no cheating)
+	OPPONENT_SEAT = 2, -- bot seat; userId = -OPPONENT_SEAT (contract: seat k bot => -k)
+	OPPONENT_USER_ID = -2,
+	DRINK_TIME = 3.2, -- DrinkReveal seconds per drinker at a bar (fits Rosie's drink + reaction)
+	HOST_DRINK_REACT_AT = 1.75, -- seconds into Rosie's drink when her reaction / quip starts
+	BAR_X0 = -600,
+	BAR_SPACING = 200,
+	MAX_BARS = 12,
+	TEMPLATE_WAIT = 8, -- seconds JoinQueue("Solo") waits for ServerStorage.SoloBarTemplate
+	MIRROR_ENABLED = true, -- 1v1 Mirror Tonic = swap gauges with your opponent
+	FLASK_SCALE = 0.65, -- counter flasks at a bar are shrunk so Rosie stays in view (NpcHost.SpawnFlasks)
+}
+
 Config.States = { "Waiting", "Intro", "Reveal", "Picking", "DrinkReveal", "Settle", "GameOver" }
 
 Config.Round = {
@@ -66,6 +83,7 @@ Config.Flask = {
 	LATE_ROUND_START = 6, -- from round 6 onward...
 	LATE_ROUND_TOX_BONUS = 3, -- ...every flask gets +3 T
 	ROLL_RULE = "roll < chance", -- roll = rng:NextInteger(0, 99); success if roll < chance
+	HIDE_ODDS_WHILE_PICKING = true, -- odds show during Reveal, then turn into "?" while picking (memory test)
 }
 
 function Config.ComputeChance(toxicity: number, jitter: number): number
@@ -295,7 +313,64 @@ Config.Products = {
 	KoAnim_Frog = { id = 3746886000, price = 75, cosmetic = "KoAnim_Frog" },
 	Throne_Gilded = { id = 3746886098, price = 150, cosmetic = "Throne_Gilded" },
 	NewtColour_Azure = { id = 3746886170, price = 50, cosmetic = "NewtColour_Azure" },
+	-- Monetization v2 (Agent M). id 0 = PLACEHOLDER until created in Creator Hub (buy buttons show "Soon").
+	-- Starter Pack: one per player (server checks profile.starterPack before prompting; a paid receipt is
+	-- always granted even if already owned).
+	StarterPack = { id = 3747547406, price = 99, revives = 3, glimmer = 1500, cosmetic = "HandSkin_VelvetNight", starterPack = true },
+	HandSkin_VelvetNight = { id = 3747547477, price = 35, cosmetic = "HandSkin_VelvetNight" },
+	HandSkin_CandyStripe = { id = 3747547549, price = 49, cosmetic = "HandSkin_CandyStripe" },
+	HandSkin_Starlight = { id = 3747547617, price = 75, cosmetic = "HandSkin_Starlight" },
+	HandSkin_Gilded = { id = 3747547665, price = 150, cosmetic = "HandSkin_Gilded" },
 }
+
+-- Rewarded video ads (AdService). Reward = the existing Revive developer product; the grant happens in
+-- MonetizationService.ProcessReceipt (ProductPurchaseChannel.AdReward counts toward the daily limit).
+-- REVIVE_PLACEMENT_ID: optional Creator Hub placement id (0 = default placement).
+Config.Ads = {
+	REWARDED_REVIVE_PER_DAY = 5, -- per player per UTC day
+	REVIVE_PLACEMENT_ID = 0,
+	REWARD_PRODUCT = "Revive", -- Config.Products key
+	SHOW_TIMEOUT = 75, -- seconds the server waits for ShowRewardedVideoAdAsync before giving up
+}
+
+-- Experience subscriptions. id is a string like "EXP-1234567890" ("" = placeholder: "Coming soon").
+Config.Subscriptions = {
+	LabPass = { id = "EXP-6526044956914745913", name = "Lab Pass", DAILY_GLIMMER = 200, handSkin = "LabPass" },
+}
+
+function Config.IsPlaceholderSubscription(id: string?): boolean
+	return type(id) ~= "string" or id == ""
+end
+
+-- First-person hand & sleeve skins (cosmetic, only the wearer sees them). Order = shop order.
+-- key: profile.equipped.handSkin value; cosmetic: profile.cosmetics id (nil for Default / subscription).
+-- glimmer: Glimmer price (nil = not for Glimmer); product: Config.Products key (nil = not for Robux);
+-- subscription: Config.Subscriptions key that unlocks it while active.
+Config.HandSkins = {
+	{ key = "Default", name = "Your Avatar", desc = "Your own shirt and colours." },
+	{ key = "VelvetNight", cosmetic = "HandSkin_VelvetNight", name = "Velvet Night", desc = "Black velvet sleeves, hot-pink cuffs.",
+		sleeve = Color3.fromRGB(16, 10, 18), sleeveMaterial = "Fabric", cuff = Color3.fromRGB(255, 61, 139), cuffMaterial = "SmoothPlastic",
+		glimmer = 2500, product = "HandSkin_VelvetNight" },
+	{ key = "CandyStripe", cosmetic = "HandSkin_CandyStripe", name = "Candy Stripe", desc = "Soft-pink sleeves, crisp white cuffs.",
+		sleeve = Color3.fromRGB(255, 170, 205), sleeveMaterial = "Fabric", cuff = Color3.fromRGB(255, 250, 252), cuffMaterial = "SmoothPlastic",
+		glimmer = 5000, product = "HandSkin_CandyStripe" },
+	{ key = "Starlight", cosmetic = "HandSkin_Starlight", name = "Starlight", desc = "Deep navy sleeves, moonlit cuffs.",
+		sleeve = Color3.fromRGB(16, 22, 58), sleeveMaterial = "Fabric", cuff = Color3.fromRGB(150, 175, 255), cuffMaterial = "Neon",
+		product = "HandSkin_Starlight" },
+	{ key = "Gilded", cosmetic = "HandSkin_Gilded", name = "Gilded", desc = "Plum sleeves with real gold cuffs.",
+		sleeve = Color3.fromRGB(70, 18, 62), sleeveMaterial = "Fabric", cuff = Color3.fromRGB(232, 184, 72), cuffMaterial = "Foil",
+		product = "HandSkin_Gilded" },
+	{ key = "LabPass", name = "Lab Coat", desc = "Violet sleeves, neon-pink cuffs. Lab Pass only.",
+		sleeve = Color3.fromRGB(88, 40, 160), sleeveMaterial = "Fabric", cuff = Color3.fromRGB(255, 70, 170), cuffMaterial = "Neon",
+		subscription = "LabPass" },
+}
+
+function Config.GetHandSkin(key: string?): any
+	for _, s in Config.HandSkins do
+		if s.key == key then return s end
+	end
+	return nil
+end
 
 Config.Badges = {
 	FirstKO = 1173315905676360,

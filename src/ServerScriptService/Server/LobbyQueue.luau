@@ -182,15 +182,15 @@ local function seatGroup(members: { Player }, mode: string)
 	local leader = members[1]
 	local need = #members
 	local pick = nil
-	for _, tbl in TableService.GetTables() do
-		if joinable(tbl) and not tbl.locked and tbl.mode == mode and humansAt(tbl) > 0 and freeSeats(tbl) >= need then
+	for _, tbl in TableService.GetTables() do -- lobby round tables only (Solo bars excluded)
+		if not tbl.isBar and joinable(tbl) and not tbl.locked and tbl.mode == mode and humansAt(tbl) > 0 and freeSeats(tbl) >= need then
 			pick = tbl
 			break
 		end
 	end
 	if not pick then
 		for _, tbl in TableService.GetTables() do
-			if joinable(tbl) and not tbl.locked and humansAt(tbl) == 0 then
+			if not tbl.isBar and joinable(tbl) and not tbl.locked and humansAt(tbl) == 0 then
 				pick = tbl
 				break
 			end
@@ -413,8 +413,9 @@ local function handleJoinQueue(player: Player, mode: any)
 		end
 		return seatGroup(members, mode)
 	end
+	-- Solo: TableService routes to a private Solo bar (never a lobby table, never an extra table).
 	local res = TableService.JoinQueue(player, mode)
-	if not res.ok and res.err == "TablesBusy" and createExtraTable() then
+	if mode ~= "Solo" and not res.ok and res.err == "TablesBusy" and createExtraTable() then
 		res = TableService.JoinQueue(player, mode)
 	end
 	return res

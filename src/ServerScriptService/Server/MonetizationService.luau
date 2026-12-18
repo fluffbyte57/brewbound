@@ -9,6 +9,14 @@
 --   PromptPass(player, passKey) -> boolean
 --   ArePaidRandomItemsRestricted(player) -> boolean   PolicyService check (fails closed = true).
 --   TryRevive(player) -> Result                   same logic as the RequestRevive remote.
+--   Monetization v2 (Agent M; CONTRACT section 8 "Monetization v2"):
+--   AdRevivesLeft(player) -> number               rewarded-ad revives left today (UTC day)
+--   RequestRewardedAd(player) -> Result           lobby only; shows the ad SERVER side (AdService)
+--   ShopAction(player, action, arg?) -> Result    BuyHandSkin(key) | EquipHandSkin(key) | BuyStarterPack |
+--                                                 SubscribeLabPass | ClaimLabPass
+--   HasSubscription(player, subKey) -> boolean    cached GetUserSubscriptionStatusAsync ("LabPass")
+--   GetViewExtras(player, profile) -> table       ProfileView.monetization (DataService.BuildView)
+--   Player attributes written: EquippedHandSkin (string, "" = avatar's own), LabPass (boolean).
 --
 -- ProcessReceipt: single handler, idempotent. PurchaseId is appended to
 -- profile.processedReceipts in the SAME DataService.Update as the grant, and
@@ -30,6 +38,8 @@ local LIVE_STATES = { Intro = true, Reveal = true, Picking = true, DrinkReveal =
 local deps = {
 	Players = Players,
 	MarketplaceService = game:GetService("MarketplaceService"),
+	AdService = game:GetService("AdService"),
+	now = os.time, -- tests may replace (UTC day = floor(now() / 86400))
 	PolicyService = game:GetService("PolicyService"),
 	DataService = nil,
 	CurrencyService = nil,
@@ -43,6 +53,18 @@ local policyCache: { [Player]: any } = {}
 local reviveMatchKey: { [Player]: string } = {} -- match the player already used a revive in
 local lastReviveCall: { [Player]: number } = {}
 local warned: { [string]: boolean } = {}
+local subActive: { [Player]: { [string]: boolean } } = {} -- subscription key -> IsSubscribed (cached)
+local adBusy: { [Player]: boolean } = {}
+local lastShopCall: { [Player]: number } = {}
+
+-- Enum lookups that must never error (older engines / fake receipts in tests).
+local function enumItem(enumName: string, item: string): EnumItem?
+	local ok, v = pcall(function()
+		return (Enum :: any)[enumName][item]
+	end)
+	return ok and v or nil
+end
+local AD_REWARD_CHANNEL = enumItem("ProductPurchaseChannel", "AdReward")
 
 local productById: { [number]: string } = {}
 local passById: { [number]: string } = {}
@@ -109,6 +131,11 @@ local function getTable(player)
 	if type(tableId) ~= "string" or tableId == "" then return nil, nil end
 	local folder = deps.TablesFolder or workspace:FindFirstChild("Tables")
 	local t = folder and folder:FindFirstChild(tableId)
+	if not t and not deps.TablesFolder then
+		-- Solo bars live in Workspace.SoloBars (model name = TableId).
+		local bars = workspace:FindFirstChild("SoloBars")
+		t = bars and bars:FindFirstChild(tableId)
+	end
 	return t, tableId
 end
 
@@ -314,6 +341,293 @@ function MonetizationService.TryRevive(player)
 end
 
 ------------------------------------------------------------------------
+-- Monetization v2: rewarded ads, Starter Pack, hand skins, Lab Pass
+------------------------------------------------------------------------
+local function utcDay(): number
+	return math.floor(deps.now() / 86400)
+end
+
+local function adCountToday(profile): number
+	local a = profile and profile.adRewards
+	if type(a) ~= "table" or a.day ~= utcDay() then return 0 end
+	return tonumber(a.count) or 0
+end
+
+local function liveProfile(player)
+	local ds = lazyServer("DataService")
+	return ds and ds.GetProfile and ds.GetProfile(player) or nil
+end
+
+function MonetizationService.AdRevivesLeft(player): number
+	return math.max(0, Config.Ads.REWARDED_REVIVE_PER_DAY - adCountToday(liveProfile(player)))
+end
+
+local function adsConfigured(): boolean
+	local p = Config.Products[Config.Ads.REWARD_PRODUCT]
+	return p ~= nil and not Config.IsPlaceholderId(p.id)
+end
+
+function MonetizationService.HasSubscription(player, subKey: string): boolean
+	local s = subActive[player]
+	return s ~= nil and s[subKey] == true
+end
+
+-- Does the player own (may equip) this hand skin?
+local function ownsSkin(player, profile, skin): boolean
+	if not skin then return false end
+	if skin.key == "Default" then return true end
+	if skin.subscription then
+		return MonetizationService.HasSubscription(player, skin.subscription)
+	end
+	return skin.cosmetic ~= nil and profile ~= nil and type(profile.cosmetics) == "table"
+		and profile.cosmetics[skin.cosmetic] == true
+end
+
+-- Effective equipped skin key ("" = the avatar's own look), validated against ownership.
+local function effectiveSkin(player, profile): string
+	local key = profile and type(profile.equipped) == "table" and profile.equipped.handSkin or nil
+	local skin = Config.GetHandSkin(key)
+	if skin and skin.key ~= "Default" and ownsSkin(player, profile, skin) then
+		return skin.key
+	end
+	return ""
+end
+
+local function refreshSkinAttr(player)
+	if typeof(player) ~= "Instance" or not player:IsA("Player") then return end
+	local profile = liveProfile(player)
+	if not profile then return end
+	local eff = effectiveSkin(player, profile)
+	if player:GetAttribute("EquippedHandSkin") ~= eff then
+		player:SetAttribute("EquippedHandSkin", eff)
+	end
+end
+
+local function refreshSubscriptions(player)
+	if typeof(player) ~= "Instance" or not player.Parent then return end
+	subActive[player] = subActive[player] or {}
+	for key, sub in Config.Subscriptions do
+		local active = false
+		if Config.IsPlaceholderSubscription(sub.id) then
+			warnOnce("sub:" .. key, ("subscription %s has placeholder id \"\"; shop shows 'Coming soon'"):format(key))
+		else
+			local ok, res = pcall(function()
+				return deps.MarketplaceService:GetUserSubscriptionStatusAsync(player, sub.id)
+			end)
+			if ok and type(res) == "table" then
+				active = res.IsSubscribed == true
+			else
+				warn(("[MonetizationService] GetUserSubscriptionStatusAsync(%s) failed: %s"):format(key, tostring(res)))
+				active = subActive[player][key] == true -- keep the last known state
+			end
+		end
+		if not player.Parent then return end
+		subActive[player][key] = active
+	end
+	player:SetAttribute("LabPass", MonetizationService.HasSubscription(player, "LabPass"))
+	refreshSkinAttr(player)
+	syncProfile(player)
+end
+
+-- Currency-type subscription benefit: only while the CURRENT cycle is paid (not during the renewal
+-- grace period, per the subscriptions guide).
+local function subscriptionCyclePaid(player, subKey: string): boolean
+	local sub = Config.Subscriptions[subKey]
+	if not sub or Config.IsPlaceholderSubscription(sub.id) then return false end
+	local ok, hist = pcall(function()
+		return deps.MarketplaceService:GetUserSubscriptionPaymentHistoryAsync(player, sub.id)
+	end)
+	if not ok or type(hist) ~= "table" or hist[1] == nil then return false end
+	local e = hist[1]
+	if e.PaymentStatus ~= enumItem("SubscriptionPaymentStatus", "Paid") then return false end
+	local endT = e.CycleEndTime
+	return typeof(endT) == "DateTime" and endT.UnixTimestamp > deps.now()
+end
+
+function MonetizationService.GetViewExtras(player, profile)
+	profile = profile or liveProfile(player)
+	if not profile then return nil end
+	local labSub = Config.Subscriptions.LabPass
+	local labOn = MonetizationService.HasSubscription(player, "LabPass")
+	local lp = type(profile.labPass) == "table" and profile.labPass or {}
+	return {
+		adsEnabled = adsConfigured(),
+		adRevivesLeft = math.max(0, Config.Ads.REWARDED_REVIVE_PER_DAY - adCountToday(profile)),
+		adRevivesMax = Config.Ads.REWARDED_REVIVE_PER_DAY,
+		starterPack = profile.starterPack == true,
+		handSkin = effectiveSkin(player, profile),
+		labPass = {
+			available = labSub ~= nil and not Config.IsPlaceholderSubscription(labSub.id),
+			active = labOn,
+			canClaim = labOn and lp.day ~= utcDay(),
+		},
+	}
+end
+
+function MonetizationService.RequestRewardedAd(player)
+	if not adsConfigured() then return { ok = false, err = "ComingSoon" } end
+	local tid = attr(player, "TableId")
+	if type(tid) == "string" and tid ~= "" then return { ok = false, err = "InMatch" } end -- lobby only
+	local profile = liveProfile(player)
+	if not profile then return { ok = false, err = "NotLoaded" } end
+	if MonetizationService.AdRevivesLeft(player) <= 0 then
+		return { ok = false, err = "DailyLimit", data = { left = 0 } }
+	end
+	if adBusy[player] then return { ok = false, err = "Busy" } end
+	adBusy[player] = true
+	local product = Config.Products[Config.Ads.REWARD_PRODUCT]
+	local done, ok, result = false, false, nil
+	task.spawn(function()
+		ok, result = pcall(function()
+			local reward = deps.AdService:CreateAdRewardFromDevProductId(product.id)
+			local placement = Config.Ads.REVIVE_PLACEMENT_ID
+			if not Config.IsPlaceholderId(placement) then
+				return deps.AdService:ShowRewardedVideoAdAsync(player, reward, placement)
+			end
+			return deps.AdService:ShowRewardedVideoAdAsync(player, reward)
+		end)
+		done = true
+	end)
+	-- Never leave the player (or the button) stuck: e.g. ads not enabled for the universe can hang the call.
+	-- A late completion still grants through ProcessReceipt.
+	local t0 = os.clock()
+	while not done and os.clock() - t0 < (Config.Ads.SHOW_TIMEOUT or 75) and player.Parent do
+		task.wait(0.25)
+	end
+	adBusy[player] = nil
+	if not done then
+		warnOnce("adTimeout", "ShowRewardedVideoAdAsync did not return in time (are rewarded video ads enabled in Creator Hub?)")
+		return { ok = false, err = "AdFailed" }
+	end
+	if not ok then
+		warn("[MonetizationService] rewarded ad failed: " .. tostring(result))
+		return { ok = false, err = "AdFailed" }
+	end
+	-- The reward itself arrives through ProcessReceipt (ProductPurchaseChannel.AdReward).
+	return { ok = true, data = {
+		result = tostring(result),
+		completed = result == enumItem("ShowAdResult", "ShowCompleted"),
+		left = MonetizationService.AdRevivesLeft(player),
+	} }
+end
+
+local function viewOf(player)
+	local ds = lazyServer("DataService")
+	return ds and ds.BuildView and ds.BuildView(player) or nil
+end
+
+local function logEconomy(player, flow: string, amount: number, sku: string)
+	local cs = lazyServer("CurrencyService")
+	local an = lazyServer("Analytics")
+	if cs and type(cs.LogEconomy) == "function" then
+		local tx = an and an.TX and (flow == "Sink" and an.TX.Shop or an.TX.Gameplay) or nil
+		pcall(cs.LogEconomy, player, flow, amount, tx, sku)
+	end
+	if cs and type(cs.RefreshAttribute) == "function" then pcall(cs.RefreshAttribute, player) end
+end
+
+local SHOP_ACTIONS = {}
+
+SHOP_ACTIONS.BuyHandSkin = function(player, key)
+	local skin = Config.GetHandSkin(key)
+	if not skin or type(skin.glimmer) ~= "number" or not skin.cosmetic then return { ok = false, err = "NotForSale" } end
+	local ds = lazyServer("DataService")
+	local cs = lazyServer("CurrencyService")
+	local profile = liveProfile(player)
+	if not ds or not cs or not profile then return { ok = false, err = "NotLoaded" } end
+	if ownsSkin(player, profile, skin) then return { ok = false, err = "AlreadyOwned" } end
+	if (profile.glimmer or 0) < skin.glimmer then return { ok = false, err = "NotEnoughGlimmer" } end
+	local bought = ds.Update(player, function(p)
+		p.cosmetics = p.cosmetics or {}
+		if p.cosmetics[skin.cosmetic] then return false end
+		if not cs.SpendInProfile(p, skin.glimmer) then return false end
+		p.cosmetics[skin.cosmetic] = true
+		p.equipped = p.equipped or {}
+		p.equipped.handSkin = skin.key -- wear it right away
+	end)
+	if not bought then return { ok = false, err = "Failed" } end
+	logEconomy(player, "Sink", skin.glimmer, skin.cosmetic)
+	refreshSkinAttr(player)
+	return { ok = true, data = viewOf(player) }
+end
+
+SHOP_ACTIONS.EquipHandSkin = function(player, key)
+	local skin = Config.GetHandSkin(key)
+	if not skin then return { ok = false, err = "BadArgs" } end
+	local ds = lazyServer("DataService")
+	local profile = liveProfile(player)
+	if not ds or not profile then return { ok = false, err = "NotLoaded" } end
+	if not ownsSkin(player, profile, skin) then
+		return { ok = false, err = skin.subscription and "NeedsLabPass" or "NotOwned" }
+	end
+	local ok = ds.Update(player, function(p)
+		p.equipped = p.equipped or {}
+		p.equipped.handSkin = skin.key
+	end)
+	if not ok then return { ok = false, err = "Failed" } end
+	refreshSkinAttr(player)
+	return { ok = true, data = viewOf(player) }
+end
+
+SHOP_ACTIONS.BuyStarterPack = function(player)
+	local profile = liveProfile(player)
+	if not profile then return { ok = false, err = "NotLoaded" } end
+	if profile.starterPack == true then return { ok = false, err = "AlreadyOwned" } end
+	if Config.IsPlaceholderId(Config.Products.StarterPack.id) then
+		warnOnce("product:StarterPack", "product StarterPack has placeholder id 0; prompt skipped")
+		return { ok = false, err = "ComingSoon" }
+	end
+	local prompted = MonetizationService.PromptProduct(player, "StarterPack")
+	return { ok = prompted, err = (not prompted) and "Failed" or nil, data = { prompted = prompted } }
+end
+
+SHOP_ACTIONS.SubscribeLabPass = function(player)
+	local sub = Config.Subscriptions.LabPass
+	if not sub or Config.IsPlaceholderSubscription(sub.id) then return { ok = false, err = "ComingSoon" } end
+	if MonetizationService.HasSubscription(player, "LabPass") then return { ok = false, err = "AlreadyActive" } end
+	local ok, err = pcall(function()
+		deps.MarketplaceService:PromptSubscriptionPurchase(player, sub.id)
+	end)
+	if not ok then
+		warn("[MonetizationService] PromptSubscriptionPurchase failed: " .. tostring(err))
+		return { ok = false, err = "Failed" }
+	end
+	return { ok = true, data = { prompted = true } }
+end
+
+SHOP_ACTIONS.ClaimLabPass = function(player)
+	local sub = Config.Subscriptions.LabPass
+	if not sub or Config.IsPlaceholderSubscription(sub.id) then return { ok = false, err = "ComingSoon" } end
+	if not MonetizationService.HasSubscription(player, "LabPass") then return { ok = false, err = "NotSubscribed" } end
+	local ds = lazyServer("DataService")
+	local cs = lazyServer("CurrencyService")
+	local profile = liveProfile(player)
+	if not ds or not cs or not profile then return { ok = false, err = "NotLoaded" } end
+	local today = utcDay()
+	if type(profile.labPass) == "table" and profile.labPass.day == today then
+		return { ok = false, err = "AlreadyClaimed" }
+	end
+	if not subscriptionCyclePaid(player, "LabPass") then return { ok = false, err = "PaymentPending" } end
+	local amount = sub.DAILY_GLIMMER or 200
+	local ok = ds.Update(player, function(p)
+		p.labPass = type(p.labPass) == "table" and p.labPass or {}
+		if p.labPass.day == today then return false end
+		p.labPass.day = today
+		cs.GrantInProfile(p, amount)
+	end)
+	if not ok then return { ok = false, err = "AlreadyClaimed" } end
+	logEconomy(player, "Source", amount, "LabPassDaily")
+	notify(player, "Reward", ("Lab Pass bonus: +%d Glimmer"):format(amount))
+	return { ok = true, data = viewOf(player) }
+end
+
+function MonetizationService.ShopAction(player, action, arg)
+	if type(action) ~= "string" or not SHOP_ACTIONS[action] then return { ok = false, err = "BadAction" } end
+	if arg ~= nil and (type(arg) ~= "string" or #arg > 64) then return { ok = false, err = "BadArgs" } end
+	return SHOP_ACTIONS[action](player, arg)
+end
+
+------------------------------------------------------------------------
 -- Receipt processing
 ------------------------------------------------------------------------
 local function hasReceipt(profile, purchaseId: string): boolean
@@ -331,6 +645,9 @@ local function applyGrant(profile, product)
 	if product.cosmetic then
 		profile.cosmetics = profile.cosmetics or {}
 		profile.cosmetics[product.cosmetic] = true
+	end
+	if product.starterPack then
+		profile.starterPack = true
 	end
 	if product.glimmer then
 		local cs = lazyServer("CurrencyService")
@@ -371,11 +688,24 @@ function MonetizationService.ProcessReceipt(receiptInfo)
 	local ds = lazyServer("DataService")
 	local purchaseId = tostring(receiptInfo.PurchaseId)
 
+	-- Rewarded video ad (AdService) receipts count toward the daily ad limit; Robux purchases never do.
+	local fromAd = AD_REWARD_CHANNEL ~= nil and receiptInfo.ProductPurchaseChannel == AD_REWARD_CHANNEL
+
 	local granted = false
 	local ok, updated = pcall(ds.Update, player, function(p)
 		p.processedReceipts = p.processedReceipts or {}
 		if hasReceipt(p, purchaseId) then return end -- duplicate: no second grant
 		applyGrant(p, product)
+		if fromAd then
+			-- Always grant (the user watched the ad); the limit is enforced before an ad is shown.
+			local today = utcDay()
+			local a = p.adRewards
+			if type(a) ~= "table" or a.day ~= today then
+				a = { day = today, count = 0 }
+			end
+			a.count = (tonumber(a.count) or 0) + 1
+			p.adRewards = a
+		end
 		table.insert(p.processedReceipts, purchaseId)
 		local limit = Config.Data.RECEIPT_HISTORY
 		while #p.processedReceipts > limit do
@@ -390,6 +720,11 @@ function MonetizationService.ProcessReceipt(receiptInfo)
 		syncProfile(player)
 		if product.revives and productKey == "Revive" and reviveBlocker(player) == nil then
 			task.spawn(useToken, player) -- token already granted+saved; auto-use it now
+		elseif fromAd then
+			local left = MonetizationService.AdRevivesLeft(player)
+			notify(player, "Reward", ("Free revive added! %d ad revive%s left today."):format(left, left == 1 and "" or "s"))
+		elseif product.starterPack then
+			notify(player, "Reward", "Starter Pack unlocked: 3 revives, 1,500 Glimmer and Velvet Night hands!")
 		else
 			notify(player, "Reward", "Purchase complete. Thank you!")
 		end
@@ -411,14 +746,24 @@ function MonetizationService._reset()
 	table.clear(policyCache)
 	table.clear(reviveMatchKey)
 	table.clear(warned)
+	table.clear(subActive)
+	table.clear(adBusy)
 	rebuildIdMaps()
 end
+
+MonetizationService._refreshSubscriptions = refreshSubscriptions -- test hook
+-- Studio test hook (DevHooks only): map a fake ProductId to a product key (nil key removes it).
+function MonetizationService._mapProductForTest(productId: number, productKey: string?)
+	productById[productId] = productKey
+end
+MonetizationService._refreshSkinAttr = refreshSkinAttr -- test hook
 
 local function onPlayerAdded(player)
 	task.spawn(function()
 		refreshPasses(player)
 		syncProfile(player)
 	end)
+	task.spawn(refreshSubscriptions, player)
 	player:GetAttributeChangedSignal("TableId"):Connect(function()
 		reviveMatchKey[player] = nil -- new table => new match
 	end)
@@ -482,7 +827,64 @@ function MonetizationService.Start()
 
 	deps.Players.PlayerAdded:Connect(onPlayerAdded)
 	for _, p in deps.Players:GetPlayers() do onPlayerAdded(p) end
+	-- Monetization v2 remotes (validated + rate limited by RemoteGuard).
+	local guard = lazyServer("RemoteGuard")
+	if remotes and remotes.RequestRewardedAd then
+		local function onAd(player)
+			return MonetizationService.RequestRewardedAd(player)
+		end
+		if guard and guard.ConnectFunction then
+			guard.ConnectFunction(remotes.RequestRewardedAd, "RequestRewardedAd", onAd)
+		else
+			remotes.RequestRewardedAd.OnServerInvoke = onAd
+		end
+	end
+	if remotes and remotes.ShopAction then
+		local function onShop(player, action, arg)
+			local now = os.clock()
+			if lastShopCall[player] and now - lastShopCall[player] < 0.4 then
+				return { ok = false, err = "RateLimited" }
+			end
+			lastShopCall[player] = now
+			return MonetizationService.ShopAction(player, action, arg)
+		end
+		if guard and guard.ConnectFunction then
+			guard.ConnectFunction(remotes.ShopAction, "ShopAction", onShop)
+		else
+			remotes.ShopAction.OnServerInvoke = onShop
+		end
+	end
+
+	-- Equipped hand skin attribute follows the profile (load, buy, equip, subscription changes).
+	local ds = lazyServer("DataService")
+	if ds and ds.OnProfileLoaded then
+		ds.OnProfileLoaded:Connect(function(player) refreshSkinAttr(player) end)
+	end
+	if ds and ds.ProfileChanged then
+		ds.ProfileChanged:Connect(function(player) refreshSkinAttr(player) end)
+	end
+	pcall(function()
+		deps.Players.UserSubscriptionStatusChanged:Connect(function(player, subscriptionId)
+			for _, sub in Config.Subscriptions do
+				if sub.id == subscriptionId and not Config.IsPlaceholderSubscription(sub.id) then
+					task.spawn(refreshSubscriptions, player)
+					return
+				end
+			end
+		end)
+	end)
+	pcall(function()
+		deps.MarketplaceService.PromptSubscriptionPurchaseFinished:Connect(function(player, _subId, didTry)
+			if didTry then
+				task.delay(8, refreshSubscriptions, player) -- the purchase can take a moment to register
+			end
+		end)
+	end)
+
 	deps.Players.PlayerRemoving:Connect(function(p)
+		subActive[p] = nil
+		adBusy[p] = nil
+		lastShopCall[p] = nil
 		passCache[p] = nil
 		policyCache[p] = nil
 		reviveMatchKey[p] = nil

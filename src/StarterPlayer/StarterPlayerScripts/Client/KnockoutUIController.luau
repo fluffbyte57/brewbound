@@ -1,15 +1,17 @@
--- KnockoutUIController (Agent E). KnockoutGui (KO banner, revive offer, spectate bar, emoji reactions,
--- Cheer) and ResultsGui (placements, points, Glimmer, 10 s rematch vote, back to lobby).
--- Revive: after EffectsController.KnockoutFinished (fallback timer) calls ShopController.OfferRevive();
--- if ShopController lacks it, shows our own dismissable ReviveOffer (RequestRevive remote).
--- Spectate: SpectateController.Next/Prev/SendReaction/Cheer (remote fallbacks).
+-- KnockoutUIController (owner: Agent C, client match). Built at runtime, Theme styled, minimal:
+--   * KnockoutGui: a short "Knocked out!" title (after our drink animation reveals the result), one
+--     small revive card (Casual / Solo / Private, once per match; RequestRevive), and in multiplayer a
+--     compact spectate pill (< Watching Name >  Cheer). Emoji reactions still float up (keys 1-6).
+--   * ResultsGui: one clean results card: winner, your points, Glimmer earned, Rematch + Leave.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
+local Theme = require(Shared:WaitForChild("Theme"))
 local TableUI = require(script.Parent:WaitForChild("TableUIController"))
 local U = require(script.Parent.TableUIController:WaitForChild("UIUtil"))
+local C = Theme.Color
 
 local player = Players.LocalPlayer
 local Remotes: any = nil
@@ -25,146 +27,341 @@ local offeredThisKO = false
 local revivedThisMatch = false
 local cheeredRound = -1
 local lastReaction = 0
-local localTarget = 0 -- fallback spectate cycling index
 local voteToken = 0
+local reviveBusy = false
+
+local REVIVE_ERRORS = {
+	ComingSoon = "Revives are coming soon",
+	AlreadyRevived = "Only one revive per match",
+	RankedNoRevive = "No revives at Ranked tables",
+	ModeNoRevive = "No revives at this table",
+	MatchNotLive = "The match is over",
+	NotKnockedOut = "You're still standing!",
+}
 
 local function ctrl(name)
 	return U.Controller(name)
 end
 
+local function waitForDrinkReveal()
+	local H = ctrl("HandsController")
+	if H and H.WaitForReveal then
+		pcall(H.WaitForReveal)
+	end
+end
+
+local function pillButton(props)
+	local b = U.New("TextButton", {
+		Name = props.Name,
+		AnchorPoint = props.AnchorPoint or Vector2.zero,
+		Position = props.Position,
+		Size = props.Size,
+		BackgroundColor3 = props.Color or C.Pink,
+		Text = props.Text or "",
+		FontFace = Theme.Font.Title,
+		TextSize = props.TextSize or 22,
+		TextColor3 = C.White,
+		AutoButtonColor = true,
+		Parent = props.Parent,
+	}, { U.Corner(UDim.new(1, 0)) })
+	return b
+end
+
 local function setBtn(b: GuiButton, on: boolean)
 	b.Active = on
 	b.AutoButtonColor = on
-	b.BackgroundTransparency = on and 0 or 0.45
+	b.BackgroundTransparency = on and 0 or 0.5
+	if b:IsA("TextButton") then b.TextTransparency = on and 0 or 0.4 end
+end
+
+--------------------------------------------------------------------------- build
+local function build()
+	for _, g in { ko, rg } do
+		for _, c in g:GetChildren() do
+			if not c:IsA("UIScale") then c:Destroy() end
+		end
+		g.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		U.MatchScale(g)
+	end
+
+	-- knockout title
+	local koTitle = U.Label({
+		Name = "KOTitle",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.3),
+		Size = UDim2.fromOffset(600, 70),
+		FontFace = Theme.Font.Title,
+		TextSize = 60,
+		TextColor3 = C.Pink,
+		Text = "Knocked out!",
+		Visible = false,
+		Parent = ko,
+	})
+	U.New("UIStroke", { Color = C.Ink, Thickness = 3, Transparency = 0.2, Parent = koTitle })
+	R.koScale = U.New("UIScale", { Parent = koTitle })
+	R.koSub = U.Label({
+		Name = "Sub",
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 1, 2),
+		Size = UDim2.fromOffset(600, 24),
+		FontFace = Theme.Font.Body,
+		TextSize = 19,
+		TextStrokeColor3 = C.Ink,
+		TextStrokeTransparency = 0.6,
+		Text = "Your fizz boiled over.",
+		Parent = koTitle,
+	})
+	R.koTitle = koTitle
+
+	-- revive card (bottom centre, small)
+	local rev = U.Panel({
+		Name = "Revive",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -18),
+		Size = UDim2.fromOffset(430, 92),
+		BackgroundTransparency = 0.15,
+		Visible = false,
+		Parent = ko,
+	})
+	U.Stroke(C.PinkSoft, 1, 0.7).Parent = rev
+	U.Label({
+		Position = UDim2.new(0, 20, 0, 14),
+		Size = UDim2.new(1, -220, 0, 30),
+		FontFace = Theme.Font.Title,
+		TextSize = 26,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = "Revive?",
+		Parent = rev,
+	})
+	R.reviveBody = U.Label({
+		Position = UDim2.new(0, 20, 0, 46),
+		Size = UDim2.new(1, -220, 0, 34),
+		FontFace = Theme.Font.Body,
+		TextSize = 15,
+		TextColor3 = C.Muted,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		Text = "",
+		Parent = rev,
+	})
+	R.reviveButton = pillButton({
+		Name = "ReviveButton",
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -62, 0.5, 0),
+		Size = UDim2.fromOffset(136, 56),
+		Text = "Revive",
+		Parent = rev,
+	})
+	local close = U.New("TextButton", {
+		Name = "Close",
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -10, 0.5, 0),
+		Size = UDim2.fromOffset(44, 44),
+		BackgroundColor3 = C.Plum,
+		Text = "",
+		Parent = rev,
+	}, { U.Corner(UDim.new(1, 0)) })
+	for _, rot in { 45, -45 } do
+		U.New("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(16, 3),
+			Rotation = rot,
+			BackgroundColor3 = C.White,
+			Parent = close,
+		}, { U.Corner(UDim.new(1, 0)) })
+	end
+	R.reviveClose = close
+	R.revive = rev
+
+	-- spectate pill (multiplayer)
+	local spec = U.Panel({
+		Name = "Spectate",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -18),
+		Size = UDim2.fromOffset(440, 64),
+		BackgroundTransparency = 0.25,
+		Visible = false,
+		Parent = ko,
+	})
+	local function arrow(name, text, x)
+		return U.New("TextButton", {
+			Name = name,
+			AnchorPoint = Vector2.new(x, 0.5),
+			Position = UDim2.new(x, x == 0 and 8 or -8, 0.5, 0),
+			Size = UDim2.fromOffset(52, 52),
+			BackgroundColor3 = C.Plum,
+			Text = text,
+			FontFace = Theme.Font.Title,
+			TextSize = 24,
+			TextColor3 = C.White,
+			Parent = spec,
+		}, { U.Corner(UDim.new(1, 0)) })
+	end
+	R.prev = arrow("Prev", "<", 0)
+	R.cheer = pillButton({
+		Name = "Cheer",
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -68, 0.5, 0),
+		Size = UDim2.fromOffset(96, 48),
+		Text = "Cheer",
+		TextSize = 18,
+		Parent = spec,
+	})
+	R.next = arrow("Next", ">", 1)
+	R.target = U.Label({
+		Position = UDim2.new(0, 68, 0, 0),
+		Size = UDim2.new(1, -240, 1, 0),
+		TextSize = 17,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Text = "Watching",
+		Parent = spec,
+	})
+	R.spec = spec
+	R.floatLayer = U.New("Frame", { Name = "FloatLayer", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = ko })
+
+	-- results card
+	local card = U.Panel({
+		Name = "Card",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(440, 300),
+		BackgroundTransparency = 0.08,
+		Parent = rg,
+	})
+	U.Stroke(C.Pink, 1.5, 0.5).Parent = card
+	R.cardScale = U.New("UIScale", { Parent = card })
+	R.place = U.Label({
+		Position = UDim2.new(0, 0, 0, 18),
+		Size = UDim2.new(1, 0, 0, 16),
+		TextSize = 13,
+		TextColor3 = C.Muted,
+		Text = "MATCH OVER",
+		Parent = card,
+	})
+	R.winner = U.Label({
+		Position = UDim2.new(0, 16, 0, 36),
+		Size = UDim2.new(1, -32, 0, 50),
+		FontFace = Theme.Font.Title,
+		TextSize = 44,
+		TextColor3 = C.Pink,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Text = "You win!",
+		Parent = card,
+	})
+	local function stat(x: number, caption: string)
+		local f = U.New("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.new(x, 0, 0, 104),
+			Size = UDim2.fromOffset(170, 78),
+			BackgroundColor3 = C.Plum,
+			BackgroundTransparency = 0.3,
+			Parent = card,
+		}, { U.Corner(Theme.CornerSmall) })
+		U.Label({
+			Position = UDim2.new(0, 0, 0, 10),
+			Size = UDim2.new(1, 0, 0, 14),
+			TextSize = 12,
+			TextColor3 = C.Muted,
+			Text = caption,
+			Parent = f,
+		})
+		return U.Label({
+			Position = UDim2.new(0, 0, 0, 28),
+			Size = UDim2.new(1, 0, 0, 40),
+			FontFace = Theme.Font.Title,
+			TextSize = 36,
+			Text = "0",
+			Parent = f,
+		})
+	end
+	R.points = stat(0.29, "YOUR POINTS")
+	R.glimmer = stat(0.71, "GLIMMER")
+	R.glimmer.TextColor3 = C.PinkSoft
+	R.yes = pillButton({
+		Name = "Rematch",
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 22, 1, -22),
+		Size = UDim2.new(0.5, -30, 0, 60),
+		Text = "Rematch",
+		Parent = card,
+	})
+	R.lobby = pillButton({
+		Name = "Leave",
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -22, 1, -22),
+		Size = UDim2.new(0.5, -30, 0, 60),
+		Color = C.Plum,
+		Text = "Leave",
+		Parent = card,
+	})
+	R.card = card
+	ko.Enabled = true
+	rg.Enabled = false
 end
 
 --------------------------------------------------------------------------- spectate
-local function livingSeats()
-	local list = {}
-	for _, seat in S.seats do
-		if seat.userId ~= player.UserId then
-			local koAttr
-			if seat.userId < 0 then
-				local t = workspace:FindFirstChild("Tables")
-				local m = t and t:FindFirstChild(S.tableId)
-				local sp = m and m:FindFirstChild("Seat" .. seat.seatIndex)
-				koAttr = sp and sp:GetAttribute("KnockedOut")
-			else
-				local p = Players:GetPlayerByUserId(seat.userId)
-				koAttr = p and p:GetAttribute("KnockedOut")
-			end
-			if koAttr ~= true then
-				table.insert(list, seat)
-			end
-		end
-	end
-	return list
-end
-
 local function currentTargetUserId(): number?
-	local called, uid = U.CallFirst(ctrl("SpectateController"), { "GetTarget", "GetTargetUserId" })
-	if called and type(uid) == "number" then
-		return uid
+	local called, t = U.CallFirst(ctrl("SpectateController"), { "GetTarget" })
+	if called and type(t) == "table" then
+		return t.userId, t.displayName
 	end
-	local living = livingSeats()
-	if #living == 0 then
-		return nil
-	end
-	local s = living[(localTarget % #living) + 1]
-	return s and s.userId
+	return nil
 end
 
 local function refreshSpectate()
-	if not ready then
-		return
-	end
-	local show = koShown and S.state ~= "GameOver" and S.tableId ~= ""
+	if not ready then return end
+	local multi = #S.seats > 2
+	local show = koShown and multi and S.state ~= "GameOver" and S.tableId ~= "" and not R.revive.Visible
 	R.spec.Visible = show
-	if not show then
-		return
-	end
-	local uid = currentTargetUserId()
-	R.target.Text = uid and ("Watching " .. U.DisplayNameFor(uid, S.seats)) or "Watching the table"
-	local canCheer = cheeredRound ~= S.round and S.state == "Picking"
-	setBtn(R.cheer, canCheer)
+	if not show then return end
+	local uid, label = currentTargetUserId()
+	R.target.Text = "Watching " .. (uid and U.DisplayNameFor(uid, S.seats) or label or "the table")
+	setBtn(R.cheer, cheeredRound ~= S.round and S.state == "Picking" and uid ~= nil)
 end
 
 local function cycle(dir: number)
-	local called = U.CallFirst(ctrl("SpectateController"), { dir > 0 and "Next" or "Prev" })
-	if not called then
-		localTarget += dir
-	end
+	U.CallFirst(ctrl("SpectateController"), { dir > 0 and "Next" or "Prev" })
 	U.Sfx("Click")
 	task.delay(0.1, refreshSpectate)
 end
 
 local function cheer()
-	if cheeredRound == S.round or S.state ~= "Picking" then
-		U.Toast("Cheers work once per round, during picking.", "Info")
-		return
-	end
+	if cheeredRound == S.round or S.state ~= "Picking" then return end
 	cheeredRound = S.round
 	local called = U.CallFirst(ctrl("SpectateController"), { "Cheer" })
 	if not called and Remotes and Remotes.Cheer then
 		local uid = currentTargetUserId()
-		if uid then
-			Remotes.Cheer:FireServer(uid)
-		end
+		if uid then Remotes.Cheer:FireServer(uid) end
 	end
-	U.Toast(string.format("You cheered! +%ds on their timer.", Config.Spectate.CHEER_TIMER_BONUS), "Reward")
+	U.Toast(string.format("Cheered! +%ds on their timer.", Config.Spectate.CHEER_TIMER_BONUS), "Reward")
 	refreshSpectate()
 end
 
-local function sendReaction(name: string)
-	if os.clock() - lastReaction < 0.5 then
-		return
-	end
-	lastReaction = os.clock()
-	local called = U.CallFirst(ctrl("SpectateController"), { "SendReaction" }, name)
-	if not called and Remotes and Remotes.SpectateReaction then
-		Remotes.SpectateReaction:FireServer(name)
-	end
-end
-
 local function floatReaction(fromUserId: number, reaction: string)
-	if not ready then
-		return
-	end
+	if not ready then return end
 	local emoji = U.EMOJI[reaction]
-	if not emoji then
-		return
-	end
-	local l = Instance.new("TextLabel")
-	l.BackgroundTransparency = 1
-	l.Text = emoji
-	l.TextScaled = true
-	l.Font = Enum.Font.BuilderSansBold
-	l.Size = UDim2.fromOffset(54, 54)
-	l.AnchorPoint = Vector2.new(0.5, 0.5)
-	l.Position = UDim2.new(0.2 + math.random() * 0.6, 0, 0.85, 0)
-	l.ZIndex = 31
-	local tag = Instance.new("TextLabel")
-	tag.BackgroundTransparency = 1
-	tag.Size = UDim2.new(2.4, 0, 0.36, 0)
-	tag.AnchorPoint = Vector2.new(0.5, 0)
-	tag.Position = UDim2.fromScale(0.5, 1)
-	tag.TextScaled = true
-	tag.Font = Enum.Font.BuilderSansBold
-	tag.TextColor3 = Color3.new(1, 1, 1)
-	tag.TextStrokeTransparency = 0.4
-	tag.Text = U.DisplayNameFor(fromUserId, S.seats)
-	tag.ZIndex = 31
-	tag.Parent = l
-	l.Parent = R.floatLayer
-	local t = U.ReducedMotion() and 1.5 or 2.4
-	if U.ReducedMotion() then
-		task.delay(t, function()
-			l:Destroy()
-		end)
-		return
-	end
-	U.Tween(l, t, { Position = l.Position - UDim2.fromScale(0, 0.45), TextTransparency = 1 }, Enum.EasingStyle.Sine)
-	U.Tween(tag, t, { TextTransparency = 1, TextStrokeTransparency = 1 }, Enum.EasingStyle.Sine)
+	if not emoji then return end
+	local l = U.Label({
+		Text = emoji,
+		TextScaled = true,
+		Size = UDim2.fromOffset(48, 48),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.25 + math.random() * 0.5, 0, 0.82, 0),
+		Parent = R.floatLayer,
+	})
+	U.Label({
+		Size = UDim2.new(2.6, 0, 0.34, 0),
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.fromScale(0.5, 1),
+		TextScaled = true,
+		TextStrokeTransparency = 0.5,
+		Text = U.DisplayNameFor(fromUserId, S.seats),
+		Parent = l,
+	})
+	local t = U.ReducedMotion() and 1.2 or 2.2
+	U.Tween(l, t, { Position = l.Position - UDim2.fromScale(0, 0.35), TextTransparency = 1 }, Enum.EasingStyle.Sine)
 	task.delay(t, function()
 		l:Destroy()
 	end)
@@ -173,127 +370,76 @@ end
 --------------------------------------------------------------------------- knockout / revive
 local function hideRevive()
 	R.revive.Visible = false
-	-- The offer actually shown usually lives in ShopGui (ShopController.OfferRevive): close that too.
-	local shop = ctrl("ShopController")
-	if type(shop) == "table" and type(shop.HideReviveOffer) == "function" then
-		pcall(shop.HideReviveOffer, false)
-	end
+	refreshSpectate()
 end
-
--- The host speech bubble sits where the KO banner lands; hide it while the banner is up.
-local function setHostBubbleHidden(hidden: boolean)
-	local pg = player:FindFirstChildOfClass("PlayerGui")
-	local tg = pg and pg:FindFirstChild("TableGui")
-	local bubble = tg and tg:FindFirstChild("HostBubble")
-	if bubble then
-		if hidden then
-			bubble:SetAttribute("HiddenByKO", true)
-			bubble.Visible = false
-		else
-			bubble:SetAttribute("HiddenByKO", nil)
-		end
-	end
-	-- Status toasts (e.g. "Shaky hands") also land under the banner and don't matter once you're out.
-	local hud = pg and pg:FindFirstChild("HUD")
-	local toasts = hud and hud:FindFirstChild("Toasts")
-	if toasts and toasts:IsA("GuiObject") then
-		if hidden then
-			for _, c in toasts:GetChildren() do
-				if c.Name == "Toast" then c:Destroy() end
-			end
-		end
-		toasts.Visible = not hidden
-	end
-end
-
-local koShownAt = 0
-local OFFER_MIN_DELAY = 3.5 -- seconds after the KO banner before the revive offer may appear
 
 local function reviveAllowed(): boolean
-	if S.mode == "Ranked" then
-		return false
-	end
-	return not revivedThisMatch
+	return S.mode ~= "Ranked" and not revivedThisMatch
 end
 
 local function offerRevive()
-	if not koShown or offeredThisKO or not reviveAllowed() or S.state == "GameOver" then
-		return
-	end
-	local wait = OFFER_MIN_DELAY - (os.clock() - koShownAt)
-	if wait > 0.05 then
-		task.delay(wait, offerRevive)
-		return
-	end
+	if not koShown or offeredThisKO or not reviveAllowed() or S.state == "GameOver" then return end
 	offeredThisKO = true
-	local called = U.CallFirst(ctrl("ShopController"), { "OfferRevive" })
-	if called then
-		return
-	end
-	local revs = S.profile and S.profile.revives
-	R.reviveBody.Text = string.format("Return to the table at %d%% Fizz. One revive per match.%s",
-		math.floor(Config.Revive.RETURN_GAUGE_FRACTION * 100),
-		type(revs) == "number" and string.format("\nRevive tokens: %d", revs) or "")
-	R.reviveButton.Text = "Revive"
-	R.reviveButton:SetAttribute("NeedsPurchase", false)
+	local tokens = type(S.profile) == "table" and tonumber(S.profile.revives) or 0
+	local frac = math.floor(Config.Revive.RETURN_GAUGE_FRACTION * 100)
+	R.reviveBody.Text = string.format("Back in at %d%% fizz. Once per match.", frac)
+	R.reviveButton.Text = (tokens or 0) > 0 and string.format("Use token (%d)", tokens) or string.format("R$ %d", Config.Products.Revive.price)
+	R.reviveButton.TextSize = (tokens or 0) > 0 and 17 or 22
+	setBtn(R.reviveButton, true)
 	R.revive.Visible = true
 	if not U.ReducedMotion() then
-		local sc = R.revive:FindFirstChildOfClass("UIScale") or Instance.new("UIScale", R.revive)
-		sc.Scale = 0.6
-		U.Tween(sc, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
+		R.revive.Position = UDim2.new(0.5, 0, 1, 120)
+		U.Tween(R.revive, 0.35, { Position = UDim2.new(0.5, 0, 1, -18) }, Enum.EasingStyle.Back)
 	end
+	refreshSpectate()
 end
 
 local function tryRevive()
-	if R.reviveButton:GetAttribute("NeedsPurchase") == true then
-		U.PromptProduct(Config, "Revive")
-		R.reviveButton.Text = "Revive"
-		R.reviveButton:SetAttribute("NeedsPurchase", false)
-		return
-	end
+	if reviveBusy or not R.reviveButton.Active then return end
+	reviveBusy = true
+	R.reviveButton.Text = "..."
 	setBtn(R.reviveButton, false)
-	local res = U.Invoke(Remotes and Remotes.RequestRevive)
-	setBtn(R.reviveButton, true)
-	if res.ok then
-		revivedThisMatch = true
-		hideRevive()
-		U.Toast("Back on your feet!", "Reward")
-	else
-		local err = tostring(res.err or "Revive failed")
-		R.reviveBody.Text = err
-		local lower = err:lower()
-		if lower:find("token") or lower:find("no revive") or lower:find("buy") or lower:find("purchase") then
-			R.reviveButton.Text = string.format("Buy (R$%d)", Config.Products.Revive.price)
-			R.reviveButton:SetAttribute("NeedsPurchase", true)
+	task.spawn(function()
+		local res = U.Invoke(Remotes and Remotes.RequestRevive)
+		reviveBusy = false
+		if res.ok then
+			revivedThisMatch = true
+			hideRevive()
+			U.Toast("Back on your feet!", "Reward")
+		else
+			local code = tostring(res.err or "")
+			R.reviveBody.Text = REVIVE_ERRORS[code] or "Couldn't revive right now."
+			R.reviveButton.Text = "Revive"
+			setBtn(R.reviveButton, false)
+			task.delay(2.5, hideRevive)
 		end
-	end
+	end)
 end
 
 local function showKO()
-	if koShown or not ready then
-		return
-	end
+	if koShown or not ready then return end
 	koShown = true
-	koShownAt = os.clock()
 	offeredThisKO = false
-	setHostBubbleHidden(true)
-	R.koBanner.Visible = true
-	local title = R.koBanner:FindFirstChild("Title") :: TextLabel
-	if not U.ReducedMotion() then
-		title.Rotation = -8
-		R.koBanner.Size = UDim2.fromOffset(420, 84)
-		U.Tween(R.koBanner, 0.45, { Size = UDim2.fromOffset(700, 140) }, Enum.EasingStyle.Back)
-		U.Tween(title, 0.6, { Rotation = 0 }, Enum.EasingStyle.Elastic)
-	end
-	U.Sfx("Fail", 0.8)
-	task.delay(4, function()
-		R.koBanner.Visible = false
-		setHostBubbleHidden(false)
+	task.spawn(function()
+		waitForDrinkReveal()
+		if not koShown then return end
+		local t = R.koTitle :: TextLabel
+		t.Visible = true
+		t.TextTransparency = 0
+		R.koSub.TextTransparency = 0
+		R.koScale.Scale = U.ReducedMotion() and 1 or 0.5
+		U.Tween(R.koScale, 0.4, { Scale = 1 }, Enum.EasingStyle.Back)
+		U.Sfx("Fail", 0.8)
+		task.delay(3, function()
+			U.Tween(t, 0.5, { TextTransparency = 1 })
+			U.Tween(R.koSub, 0.5, { TextTransparency = 1 })
+			task.delay(0.55, function()
+				t.Visible = false
+			end)
+		end)
+		-- offer only after the knockout replay (EffectsController.KnockoutFinished) or a fallback timer
+		task.delay(4.5, offerRevive)
 	end)
-	-- Revive offer only after the knockout animation (EffectsController.KnockoutFinished), no countdown.
-	local fx = ctrl("EffectsController")
-	local hasSignal = type(fx) == "table" and fx.KnockoutFinished ~= nil
-	task.delay(hasSignal and 8 or 3, offerRevive)
 	refreshSpectate()
 end
 
@@ -301,19 +447,15 @@ local function clearKO()
 	koShown = false
 	offeredThisKO = false
 	if ready then
-		R.koBanner.Visible = false
-		setHostBubbleHidden(false)
+		R.koTitle.Visible = false
 		hideRevive()
-		refreshSpectate()
 	end
 end
 
 --------------------------------------------------------------------------- results
 local function hideResults()
 	voteToken += 1
-	if ready then
-		rg.Enabled = false
-	end
+	if ready then rg.Enabled = false end
 end
 
 local function vote(yes: boolean)
@@ -321,49 +463,47 @@ local function vote(yes: boolean)
 		Remotes.RematchVote:FireServer(yes)
 	end
 	setBtn(R.yes, false)
-	setBtn(R.no, false)
-	R.voteLabel.Text = yes and "Voted: rematch!" or "Voted: pass"
+	R.yes.Text = yes and "Waiting..." or "Rematch"
 end
 
 local function showResults(tableId: string, standings: any)
-	if not ready or type(standings) ~= "table" then
-		return
-	end
+	if not ready or type(standings) ~= "table" then return end
+	if tableId ~= S.tableId and S.tableId ~= "" then return end
 	clearKO()
-	for _, c in R.list:GetChildren() do
-		if c:IsA("Frame") then
-			c:Destroy()
-		end
-	end
 	table.sort(standings, function(a, b)
 		return (a.place or 99) < (b.place or 99)
 	end)
-	local mine = 0
-	for i, st in standings do
-		local row = R.rowTemplate:Clone()
-		row.Name = "Row" .. i
-		row.LayoutOrder = i
-		row.Visible = true
-		;(row:FindFirstChild("Place") :: TextLabel).Text = U.Ordinal(st.place or i)
-		local nameLabel = row:FindFirstChild("Name") :: TextLabel
-		nameLabel.Text = tostring(st.displayName or U.DisplayNameFor(st.userId or 0, S.seats)) .. (st.knockedOut and "  💤" or "")
-		;(row:FindFirstChild("Points") :: TextLabel).Text = string.format("%d pts", math.floor(tonumber(st.points) or 0))
-		;(row:FindFirstChild("Glimmer") :: TextLabel).Text = "✦ " .. tostring(math.floor(tonumber(st.glimmerEarned) or 0))
-		if st.userId == player.UserId then
-			mine = tonumber(st.glimmerEarned) or 0
-			nameLabel.TextColor3 = U.Colors.glimmer
-			local stroke = row:FindFirstChildOfClass("UIStroke")
-			if stroke then
-				stroke.Color = U.Colors.chance
-				stroke.Thickness = 4
-			end
-		end
-		row.Parent = R.list
+	local mine, winner = nil, standings[1]
+	for _, st in standings do
+		if st.userId == player.UserId then mine = st end
 	end
-	R.glimmerEarned.Text = string.format("+%d Glimmer earned", math.floor(mine))
+	local function nameOf(st)
+		if not st then return "Nobody" end
+		if (st.userId or 0) < 0 and (S.mode == "Solo" or #standings <= 2) then return Theme.HOST_NAME end
+		return tostring(st.displayName or U.DisplayNameFor(st.userId or 0, S.seats))
+	end
+	if mine and mine.place == 1 then
+		R.winner.Text = "You win!"
+		R.winner.TextColor3 = C.Pink
+	else
+		R.winner.Text = nameOf(winner) .. " wins"
+		R.winner.TextColor3 = C.White
+	end
+	if mine and #standings > 2 then
+		R.place.Text = string.format("YOU PLACED %s OF %d", string.upper(U.Ordinal(mine.place or 0)), #standings)
+	else
+		R.place.Text = "MATCH OVER"
+	end
+	if player:GetAttribute("LabPass") == true then
+		R.place.Text ..= "  ·  LAB" -- Lab Pass subscriber tag (MonetizationService)
+	end
+	R.points.Text = tostring(math.floor(tonumber(mine and mine.points) or 0))
+	R.glimmer.Text = "+" .. tostring(math.floor(tonumber(mine and mine.glimmerEarned) or 0))
 	setBtn(R.yes, true)
-	setBtn(R.no, true)
+	R.yes.Text = "Rematch"
 	rg.Enabled = true
+	R.cardScale.Scale = U.ReducedMotion() and 1 or 0.85
+	U.Tween(R.cardScale, 0.35, { Scale = 1 }, Enum.EasingStyle.Back)
 	U.Sfx("Chime", 0.8)
 	voteToken += 1
 	local token = voteToken
@@ -371,19 +511,15 @@ local function showResults(tableId: string, standings: any)
 		local t = Config.Round.REMATCH_VOTE_TIME
 		while t > 0 and token == voteToken do
 			if R.yes.Active then
-				R.voteLabel.Text = string.format("Rematch? %d", t)
+				R.yes.Text = string.format("Rematch  %d", t)
 			end
 			task.wait(1)
 			t -= 1
 		end
 		if token == voteToken then
 			setBtn(R.yes, false)
-			setBtn(R.no, false)
-			R.voteLabel.Text = "Votes are in..."
 			task.wait(3)
-			if token == voteToken then
-				hideResults()
-			end
+			if token == voteToken then hideResults() end
 		end
 	end)
 end
@@ -400,41 +536,19 @@ local function bindGui(): boolean
 		warn("[KnockoutUIController] KnockoutGui/ResultsGui missing")
 		return false
 	end
-	U.AutoScale(ko)
-	U.AutoScale(rg)
-	R.koBanner = ko:WaitForChild("KOBanner")
-	R.revive = ko:WaitForChild("ReviveOffer")
-	R.reviveBody = R.revive:WaitForChild("Body")
-	R.reviveButton = R.revive:WaitForChild("ReviveButton")
-	R.spec = ko:WaitForChild("SpectateBar")
-	R.target = R.spec:WaitForChild("Target")
-	R.cheer = R.spec:WaitForChild("CheerButton")
-	R.floatLayer = ko:WaitForChild("FloatLayer")
-	local panel = rg:WaitForChild("Panel")
-	R.list = panel:WaitForChild("List")
-	R.rowTemplate = panel:WaitForChild("RowTemplate")
-	R.glimmerEarned = panel:WaitForChild("GlimmerEarned")
-	local rm = panel:WaitForChild("Rematch")
-	R.voteLabel = rm:WaitForChild("VoteLabel")
-	R.yes = rm:WaitForChild("YesButton")
-	R.no = rm:WaitForChild("NoButton")
-	R.lobby = rm:WaitForChild("LobbyButton")
-	ko.Enabled = true
-	rg.Enabled = false
+	build()
 	return true
 end
 
 function KnockoutUIController.Start()
 	if Remotes then
-		if Remotes.DrinkResult then
-			Remotes.DrinkResult.OnClientEvent:Connect(function(_tableId, userId, _flaskId, _success, _pd, _gauge, _cap, knocked)
-				if userId == player.UserId and knocked == true then
-					showKO()
-				end
-			end)
-		end
 		if Remotes.MatchEnded then
-			Remotes.MatchEnded.OnClientEvent:Connect(showResults)
+			Remotes.MatchEnded.OnClientEvent:Connect(function(tableId, standings)
+				task.spawn(function()
+					waitForDrinkReveal()
+					showResults(tableId, standings)
+				end)
+			end)
 		end
 		if Remotes.SpectateReactionBroadcast then
 			Remotes.SpectateReactionBroadcast.OnClientEvent:Connect(function(_tableId, fromUserId, reaction)
@@ -449,74 +563,42 @@ function KnockoutUIController.Start()
 		if st == "Waiting" or st == "Left" then
 			revivedThisMatch = false
 			clearKO()
-			if st == "Left" then
-				hideResults()
-			end
+			if st == "Left" then hideResults() end
 		elseif st == "Intro" then
 			if S.round <= 1 then
 				revivedThisMatch = false
 				clearKO()
 				hideResults()
 			end
-		elseif st == "GameOver" or st == "Settle" and S.round >= (S.maxRounds or 10) then
+		elseif st == "GameOver" then
 			hideRevive()
 		end
 		refreshSpectate()
 	end)
 
 	task.spawn(function()
-		if not bindGui() then
-			return
-		end
+		if not bindGui() then return end
 		ready = true
 
 		local fx = ctrl("EffectsController")
-		local sig = type(fx) == "table" and fx.KnockoutFinished
-		if typeof(sig) == "RBXScriptSignal" or (type(sig) == "table" and type(sig.Connect) == "function") then
-			pcall(function()
-				sig:Connect(function(uid)
-					-- only after OUR knockout replay (bots' KOs also fire this signal)
-					if uid == nil or uid == Players.LocalPlayer.UserId then
-						offerRevive()
-					end
-				end)
+		if fx and fx.KnockoutFinished then
+			fx.KnockoutFinished:Connect(function(uid)
+				if uid == nil or uid == player.UserId then
+					offerRevive()
+				end
 			end)
 		end
-
 		R.reviveButton.Activated:Connect(tryRevive)
-		;(R.revive:WaitForChild("DismissButton") :: TextButton).Activated:Connect(hideRevive)
-		;(R.revive:WaitForChild("Close") :: TextButton).Activated:Connect(hideRevive)
-		;(R.spec:WaitForChild("PrevButton") :: TextButton).Activated:Connect(function()
-			cycle(-1)
-		end)
-		;(R.spec:WaitForChild("NextButton") :: TextButton).Activated:Connect(function()
-			cycle(1)
-		end)
+		R.reviveClose.Activated:Connect(hideRevive)
+		R.prev.Activated:Connect(function() cycle(-1) end)
+		R.next.Activated:Connect(function() cycle(1) end)
 		R.cheer.Activated:Connect(cheer)
-		for _, b in R.spec:WaitForChild("Reactions"):GetChildren() do
-			if b:IsA("TextButton") then
-				b.Activated:Connect(function()
-					sendReaction(b:GetAttribute("Reaction") or b.Name)
-				end)
-			end
-		end
 		R.yes.Activated:Connect(function()
-			if R.yes.Active then
-				vote(true)
-			end
-		end)
-		R.no.Activated:Connect(function()
-			if R.no.Active then
-				vote(false)
-			end
+			if R.yes.Active then vote(true) end
 		end)
 		R.lobby.Activated:Connect(function()
-			if R.yes.Active then
-				vote(false)
-			end
-			if Remotes and Remotes.LeaveTable then
-				Remotes.LeaveTable:FireServer()
-			end
+			if R.yes.Active then vote(false) end
+			if Remotes and Remotes.LeaveTable then Remotes.LeaveTable:FireServer() end
 			hideResults()
 		end)
 
@@ -530,16 +612,11 @@ function KnockoutUIController.Start()
 				clearKO()
 			end
 		end)
-		if player:GetAttribute("KnockedOut") == true then
-			showKO()
-		end
-		refreshSpectate()
+		if player:GetAttribute("KnockedOut") == true then showKO() end
 		task.spawn(function()
 			while true do
 				task.wait(0.5)
-				if koShown then
-					refreshSpectate()
-				end
+				if koShown then refreshSpectate() end
 			end
 		end)
 	end)
