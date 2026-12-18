@@ -432,6 +432,9 @@ Config.Products = {
 -- MonetizationService.ProcessReceipt (ProductPurchaseChannel.AdReward counts toward the daily limit).
 -- REVIVE_PLACEMENT_ID: optional Creator Hub placement id (0 = default placement).
 Config.Ads = {
+	-- true = the ad revive shows in Shop > Items as a disabled "Coming next update" card, no AdService calls,
+	-- and the server refuses ad requests. Set false once the game is ads-eligible and serving is on.
+	COMING_SOON = true,
 	REWARDED_REVIVE_PER_DAY = 5, -- per player per UTC day
 	REVIVE_PLACEMENT_ID = 0,
 	REWARD_PRODUCT = "Revive", -- Config.Products key

@@ -380,6 +380,7 @@ function MonetizationService.AdRevivesLeft(player): number
 end
 
 local function adsConfigured(): boolean
+	if Config.Ads.COMING_SOON then return false end
 	local p = Config.Products[Config.Ads.REWARD_PRODUCT]
 	return p ~= nil and not Config.IsPlaceholderId(p.id)
 end

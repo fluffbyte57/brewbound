@@ -573,6 +573,9 @@ end
 -- an ad if uses are left), per the rewarded-video guidelines.
 local function checkAds()
 	local m = mon()
+	if Config.Ads and Config.Ads.COMING_SOON then
+		return -- placeholder card only; never ask AdService for an ad
+	end
 	if adState.checking or adState.busy or not m.adsEnabled or (tonumber(m.adRevivesLeft) or 0) <= 0 or seated() then
 		return
 	end
@@ -628,6 +631,16 @@ local function renderAdRow(order: number)
 	local m = mon()
 	local left = tonumber(m.adRevivesLeft) or 0
 	local max = tonumber(m.adRevivesMax) or (Config.Ads and Config.Ads.REWARDED_REVIVE_PER_DAY) or 5
+	if Config.Ads and Config.Ads.COMING_SOON then
+		if seated() then return end
+		local soon = newRow(order, "📺", "Watch an ad: free Revive",
+			("Watch a short video for a free revive, up to %d a day."):format(max))
+		soon.Name = "RewardedAd"
+		soon.Buy.Text = "Coming next update"
+		soon.Buy.TextScaled = true
+		styleBuy(soon.Buy, "disabled")
+		return
+	end
 	if adState.available ~= true or left <= 0 or not m.adsEnabled or seated() then
 		return
 	end
