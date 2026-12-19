@@ -45,7 +45,11 @@ local function prefetch(player: Player)
 		if not okPage or type(page) ~= "table" then break end
 		for _, f in page do
 			if type(f) == "table" and type(f.Id) == "number" and f.Id > 0 then
-				table.insert(friends, f)
+				-- skip deleted / moderated accounts ("Account Deleted", "[ Content Deleted ]")
+				local label = string.lower(tostring(f.DisplayName or "") .. " " .. tostring(f.Username or ""))
+				if not (string.find(label, "deleted", 1, true) or string.find(label, "banned", 1, true)) then
+					table.insert(friends, f)
+				end
 			end
 		end
 		if pages.IsFinished then break end

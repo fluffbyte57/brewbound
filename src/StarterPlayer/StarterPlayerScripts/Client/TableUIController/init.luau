@@ -458,6 +458,38 @@ local function buildUi()
 	})
 	U.New("UISizeConstraint", { MaxSize = Vector2.new(720, 200), Parent = ui.quip })
 
+	-- pre-match status card: Waiting = who's seated + countdown; Intro = "Name vs Name" (seats now locked)
+	ui.status = U.Panel({
+		Name = "MatchStatus",
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 150),
+		Size = UDim2.fromOffset(460, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Visible = false,
+		Parent = root,
+	})
+	U.New("UIPadding", {
+		PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 14),
+		PaddingLeft = UDim.new(0, 18), PaddingRight = UDim.new(0, 18), Parent = ui.status,
+	})
+	U.New("UIListLayout", {
+		SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		Padding = UDim.new(0, 4), Parent = ui.status,
+	})
+	ui.statusTitle = U.Label({
+		Name = "Title", LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 32),
+		FontFace = Theme.Font.Title, TextSize = 28, TextColor3 = C.White, Text = "", Parent = ui.status,
+	})
+	ui.statusNames = U.Label({
+		Name = "Names", LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true, FontFace = Theme.Font.Bold, TextSize = 19, TextColor3 = C.PinkSoft, Text = "",
+		Parent = ui.status,
+	})
+	ui.statusSub = U.Label({
+		Name = "Sub", LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 22),
+		FontFace = Theme.Font.Body, TextSize = 16, TextColor3 = C.Muted, Text = "", Parent = ui.status,
+	})
+
 	-- actions (bottom-right)
 	local actions = U.New("Frame", {
 		Name = "Actions",
@@ -742,12 +774,46 @@ local function applyLayout()
 	refreshMine()
 end
 
+local function refreshStatus()
+	if not ready or not ui.status then return end
+	local st = S.state
+	local show = seated() and not isHostRosie()
+		and ((st == "Waiting" and S.layout ~= "Bar") or st == "Intro")
+	ui.status.Visible = show
+	if not show then return end
+	local names, humansN = {}, 0
+	for _, s in S.seats do
+		if type(s) == "table" and s.displayName then
+			local n = s.isHost and Theme.HOST_NAME or tostring(s.displayName)
+			if s.userId == player.UserId then n = n .. " (you)" end
+			table.insert(names, n)
+			if not s.isBot and (tonumber(s.userId) or 0) > 0 then humansN += 1 end
+		end
+	end
+	local remaining = math.max(0, math.ceil(S.endsAt - Workspace:GetServerTimeNow()))
+	if st == "Intro" then
+		ui.statusTitle.Text = "Match starting!"
+		ui.statusNames.Text = table.concat(names, "  vs  ")
+		ui.statusSub.Text = "Seats are locked until this match ends."
+	else
+		ui.statusTitle.Text = remaining > 0 and string.format("Starting in %ds", remaining) or "Starting..."
+		ui.statusNames.Text = table.concat(names, ",  ")
+		ui.statusSub.Text = humansN <= 1 and "Waiting for players. Bots fill empty seats if nobody joins."
+			or "More players can still sit down."
+	end
+end
+
 local function updateRound()
 	if not ready then return end
 	local cap = ui.round.num.Parent and ui.round.num.Parent:FindFirstChild("Caption")
 	if rosieIdle() then
 		ui.round.num.Text = "—"
 		if cap then cap.Text = "NEXT MATCH" end
+		return
+	end
+	if S.state == "Waiting" then
+		ui.round.num.Text = "—"
+		if cap then cap.Text = "WAITING" end
 		return
 	end
 	if cap then cap.Text = "ROUND" end
@@ -1278,6 +1344,7 @@ local function onTableState(tableId: string, st: string, endsAt: number, info: a
 	ui.mePanel.Visible = not over and not isVersus()
 	if over then ui.quip.TextTransparency = 1 end
 	updateRound()
+	refreshStatus()
 	refreshAll()
 	refreshOpponents()
 	refreshMine()
@@ -1550,6 +1617,7 @@ function TableUIController.Start()
 			oppClock += dt
 			if oppClock > 0.25 then
 				oppClock = 0
+				refreshStatus()
 				refreshOpponents()
 				refreshMine()
 			end

@@ -142,7 +142,8 @@ local function updateSeatAttrs(tbl, i)
 	end
 	local prompt = seat:FindFirstChild("SeatPrompt")
 	if prompt then
-		prompt.Enabled = (p == nil) and tbl.state == "Waiting" and not tbl.locked
+		-- empty seats are only offered before a match; once it starts the table is closed until it ends
+		prompt.Enabled = (p == nil) and tbl.state == "Waiting" and not tbl.running and not tbl.locked
 	end
 end
 
@@ -548,6 +549,10 @@ scheduleStart = function(tbl)
 	-- Countdown restarts only when the human count changes to 2 (or the first player sits).
 	if tbl.countdownHumans == hs or (hs > 2 and tbl.countdownHumans and tbl.countdownHumans >= 2) then
 		tbl.countdownHumans = hs
+		-- countdown keeps running; re-send Waiting so everyone at the table sees the new seat list
+		local left = math.max(0, (tbl.endsAt or 0) - workspace:GetServerTimeNow())
+		pcall(RoundStateMachine.SetState, tbl, "Waiting", left)
+		refreshAllSeats(tbl)
 		return
 	end
 	tbl.countdownHumans = hs
@@ -865,7 +870,13 @@ local function hookSeats(tbl)
 				local res = TableService.SeatPlayer(player, tbl.id, i)
 				if not res.ok then
 					local r = remotes()
-					if r and r.Notify then r.Notify:FireClient(player, "Error", "Can't sit: " .. tostring(res.err)) end
+					local why = ({
+						MatchInProgress = "A match is in progress at this table. Try another one!",
+						TableLocked = "This table is reserved.",
+						SeatTaken = "That seat is taken.",
+						TableFull = "This table is full.",
+					})[res.err] or ("Can't sit: " .. tostring(res.err))
+					if r and r.Notify then r.Notify:FireClient(player, "Error", why) end
 				end
 			end) end
 			local lastHum: Humanoid? = nil
