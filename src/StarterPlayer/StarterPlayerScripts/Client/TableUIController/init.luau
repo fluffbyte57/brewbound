@@ -489,6 +489,15 @@ local function buildUi()
 		Name = "Sub", LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 22),
 		FontFace = Theme.Font.Body, TextSize = 16, TextColor3 = C.Muted, Text = "", Parent = ui.status,
 	})
+	-- quick rules reminder shown before every match
+	ui.statusRules = U.Label({
+		Name = "Rules", LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true, RichText = true, FontFace = Theme.Font.Bold, TextSize = 16, TextColor3 = C.White,
+		Text = string.format(
+			'<font color="%s">More fizz is worse</font>, more points means you\'re winning. Try not to fill your fizz meter or you lose!!',
+			string.format("#%02X%02X%02X", math.floor(C.Bad.R * 255), math.floor(C.Bad.G * 255), math.floor(C.Bad.B * 255))),
+		Parent = ui.status,
+	})
 
 	-- actions (bottom-right)
 	local actions = U.New("Frame", {
